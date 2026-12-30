@@ -1,0 +1,25 @@
+[package]
+name = "halos-agent"
+version = "0.1.0"
+edition = "2024"
+description = "Halos for AI: every editing tool as JSON, over MCP or inside the app"
+
+[dependencies]
+# Brush tip pictures (already built for the app).
+image = { version = "0.25", default-features = false, features = ["png"] }
+# Text on drawings (the font reader egui already uses).
+ab_glyph = "0.2"
+halos-core = { path = "../halos-core" }
+halos-media = { path = "../halos-media" }
+halos-effects = { path = "../halos-effects" }
+halos-audio = { path = "../halos-audio" }
+halos-export = { path = "../halos-export" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+
+[[bin]]
+name = "halos-mcp"
+path = "src/bin/halos-mcp.rs"
+
+[dev-dependencies]

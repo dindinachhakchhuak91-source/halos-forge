@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+# Debug builds: light optimisation for our crates, full for dependencies (egui's
+# tessellator and wgpu are slow unoptimised), so `cargo run` stays smooth.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+# Working on sound is far too slow unoptimised to play or to test.
+[profile.dev.package.halos-audio]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+# Smaller, leaner binary: no unwinding tables, no debug symbols in the exe.
+panic = "abort"
+strip = true

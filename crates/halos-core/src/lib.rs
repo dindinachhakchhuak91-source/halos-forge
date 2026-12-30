@@ -1,0 +1,50 @@
+//! Halos core: project model, time, and editing commands.
+//! No UI or GPU dependencies, so everything here is unit-testable.
+
+pub mod adjust;
+pub mod anim;
+pub mod backdrop;
+pub mod brushes;
+pub mod canvas_ops;
+pub mod character;
+pub mod compose;
+pub mod cutout;
+pub mod demo;
+pub mod drawing;
+pub mod edit;
+pub mod folders;
+pub mod fonts;
+pub mod guides;
+pub mod heal;
+pub mod model;
+pub mod ops;
+pub mod pack;
+pub mod paint;
+pub mod pen;
+pub mod photo;
+pub mod pixel;
+pub mod psd;
+pub mod quickshape;
+pub mod selection;
+pub mod transform;
+pub mod shape;
+pub mod sound;
+pub mod sound_fx;
+pub mod sound_text;
+pub mod subtitles;
+pub mod time;
+pub mod vector;
+pub mod warp;
+
+pub use anim::{Ease, Keyframe, Param};
+pub use brushes::{BrushLibrary, BrushTip, CustomBrush, Palette};
+pub use compose::LayerBlend;
+pub use drawing::{BrushKind, Cel, DrawFrame, DrawLayer, DrawState, DrawTool, Drawing, LayerGroup, Tones, Touch, LayerItem, Onion, PlayMode, Stage};
+pub use edit::{ClipMove, Edit, EditError, History, Parked, add_audio};
+pub use guides::{GuideKind, Guides, Symmetry};
+pub use model::*;
+pub use selection::Selection;
+pub use shape::{AnimPath, BezierPath, FillKind, MORPH_TARGETS, Mask, PathPoint, SHAPE_MORPH, ShapeKind, ShapeStyle, shape_outline};
+pub use sound::{SoundEdit, SoundShelf, SoundSteps};
+pub use time::{Frame, FrameRate};
+pub use vector::VectorStroke;

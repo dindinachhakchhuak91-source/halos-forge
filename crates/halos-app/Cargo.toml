@@ -1,0 +1,41 @@
+[package]
+name = "halos-app"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+rayon = "1.12.0"
+halos-core = { version = "0.1.0", path = "../halos-core" }
+halos-media = { path = "../halos-media" }
+halos-agent = { path = "../halos-agent" }
+# Playback sound (the sound card output is only built for the app).
+halos-audio = { path = "../halos-audio", features = ["output"] }
+halos-export = { path = "../halos-export" }
+halos-effects = { path = "../halos-effects" }
+halos-render = { path = "../halos-render" }
+serde = { version = "1", features = ["derive"] }
+# In order: the settings of AI apps are written back as they were (src/connect.rs).
+serde_json = { version = "1", features = ["preserve_order"] }
+# PNG snapshots for AI agents (already built for halos-media).
+image = { version = "0.25", default-features = false, features = ["png"] }
+eframe = "0.38.0"
+egui = "0.38.0"
+egui-phosphor = "0.15"
+egui_dock = "0.23.0"
+rfd = "0.18.0"
+# The window handle, to round the startup window's corners (already built by eframe).
+raw-window-handle = "0.6"
+ron = "0.12.3"
+
+# Finding which GPU the screen is plugged into (see src/gpu.rs). Same version eframe
+# already builds, so this adds no new crate.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm"] }
+
+[dev-dependencies]
+pollster = "1"
+
+[[bin]]
+name = "halos"
+path = "src/main.rs"
+

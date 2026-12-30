@@ -1,0 +1,11 @@
+/target
+*.halos.autosave
+*.hls.part
+/HalosForge*.zip
+__pycache__/
+
+# This computer's own paths
+/.mcp.json
+
+# Stock footage: not ours to give away
+/samples/ad/

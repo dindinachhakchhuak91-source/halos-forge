@@ -1,0 +1,15 @@
+[package]
+name = "halos-render"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+halos-effects = { path = "../halos-effects" }
+# Same version eframe already builds, so this adds no new crate.
+wgpu = { version = "30.0.2", default-features = false, features = ["wgsl"] }
+
+[dev-dependencies]
+pollster = "1"
+
+[target.'cfg(windows)'.dev-dependencies]
+wgpu = { version = "30.0.2", default-features = false, features = ["wgsl", "dx12"] }

@@ -1,0 +1,16 @@
+[package]
+name = "halos-core"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# Color adjustments of pictures: the same ones video clips use.
+halos-effects = { path = "../halos-effects" }
+rayon = "1.12.0"
+# Compresses drawing tiles in project files (already built for PNG support).
+miniz_oxide = "0.8"
+num-integer = "0.1.47"
+num-rational = "0.4.2"
+ron = "0.12.3"
+serde = { version = "1.0.230", features = ["derive", "rc"] }
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
