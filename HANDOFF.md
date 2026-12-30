@@ -15,6 +15,11 @@ done most recently and why, what is unfinished, and what the owner expects.
 - **Public on GitHub** since 2026-12-30 (`dindinachhakchhuak91-source/halos-forge`, MIT).
   The installer zip is a file on each release, always named `HalosForge-Windows.zip`: the
   README's download button links to that name. The owner wants to be **asked before any commit**.
+- **GitHub builds the installer** (`.github/workflows/build.yml`): on every push to `master` it runs
+  the tests, builds `setup.exe`, and installs and uninstalls it (`installer/check.ps1`). To release,
+  raise the version in `installer/Setup.cs` and push a tag with that number (`v0.1.4`): it prepares
+  a **draft** release, which the owner publishes. `setup.exe` is not code-signed yet, but works when
+  it is. The plan is SignPath Foundation (free, but asks for a project with some reputation).
 - **All tests pass**: `cargo test --workspace` (see §2 for counts).
 
 ---

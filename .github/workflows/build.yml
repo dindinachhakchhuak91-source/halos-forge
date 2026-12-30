@@ -1,0 +1,115 @@
+# Tests Halos Forge and builds setup.exe from the code in this repository, nothing else.
+#
+# To make a release: raise the version in installer/Setup.cs, commit, then push a tag with the
+# same number (v0.1.4). That prepares a draft release, for the owner to look at and publish.
+name: Build
+
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  RUST: "1.97.1"
+  CARGO_TERM_COLOR: never
+  # The same FFmpeg build every time, checked against its fingerprint.
+  FFMPEG_URL: https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-full_build.7z
+  FFMPEG_SHA256: 1a86f2c8b51b4990ae9a0b0f8bd4f345f5c79389d293ac3fda128a58ec507b16
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  test:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get Rust and FFmpeg
+        run: ./installer/tools.ps1
+      - name: Test
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: cargo test --workspace --locked --no-fail-fast
+
+  setup:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.pack.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Get Rust and FFmpeg
+        run: ./installer/tools.ps1
+      - name: Build the app and its AI connector
+        # crt-static: no Visual C++ runtime needed. The other flag keeps folder names out.
+        run: |
+          $env:RUSTFLAGS = "-C target-feature=+crt-static --remap-path-prefix=$HOME\.cargo=cargo"
+          cargo build --release --locked -p halos-app -p halos-agent
+      - name: Pack setup.exe
+        id: pack
+        run: |
+          python -m pip install --disable-pip-version-check pillow==12.3.0
+          New-Item -ItemType Directory out | Out-Null
+          python installer/build.py target/release/halos.exe work out
+          if ($LASTEXITCODE) { exit 1 }
+          $version = (Get-ChildItem out/HalosForge-*.zip).BaseName -replace '^HalosForge-'
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
+            throw "The tag is $env:GITHUB_REF_NAME, but installer/Setup.cs says $version."
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          (Get-FileHash work/setup.exe -Algorithm SHA256).Hash
+      - name: Install it, try it, uninstall it
+        shell: powershell
+        run: ./installer/check.ps1 work/setup.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: HalosForge-Windows
+          path: work/setup.exe
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [test, setup]
+    runs-on: windows-2025
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: HalosForge-Windows
+      - name: Prepare a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.setup.outputs.version }}
+        run: |
+          # The download button in the README links to this name.
+          Compress-Archive setup.exe HalosForge-Windows.zip -CompressionLevel NoCompression
+          $hash = (Get-FileHash HalosForge-Windows.zip -Algorithm SHA256).Hash.ToLower()
+          @(
+            'For Windows 10 or 11 (64-bit).', ''
+            '**To install:** download `HalosForge-Windows.zip` below, unzip it and run `setup.exe`. FFmpeg is included.', ''
+            'SHA-256 of the zip: `' + $hash + '`'
+          ) | Set-Content notes.md
+          gh release create $env:GITHUB_REF_NAME HalosForge-Windows.zip --repo $env:GITHUB_REPOSITORY --draft --verify-tag --title "Halos Forge $env:VERSION" --notes-file notes.md
+          if ($LASTEXITCODE) { exit 1 }

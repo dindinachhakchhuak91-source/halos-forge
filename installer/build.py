@@ -91,7 +91,10 @@ def main():
                 body.write(struct.pack("<ii", raw, len(j.result())) + j.result())
     stub = (work / "stub.exe").read_bytes()
     setup = work / "setup.exe"
-    setup.write_bytes(stub + body.getvalue() + struct.pack("<q", len(stub)) + b"HALOSPK1")
+    # A signature starts at a multiple of 8, right after our last bytes: pad to that here, so
+    # that signing adds nothing in between and setup.exe still finds its files.
+    pad = b"\0" * (-(len(stub) + body.tell()) % 8)
+    setup.write_bytes(stub + body.getvalue() + pad + struct.pack("<q", len(stub)) + b"HALOSPK1")
     # The version is in Setup.cs: raise it for every build that is sent to somebody.
     version = re.search(r'"DisplayVersion", "([\d.]+)"', (HERE / "Setup.cs").read_text(encoding="utf-8"))[1]
     out = Path(sys.argv[3] if len(sys.argv) > 3 else ROOT) / f"HalosForge-{version}.zip"

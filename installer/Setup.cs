@@ -17,7 +17,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Halos Forge Setup")]
 [assembly: AssemblyProduct("Halos Forge")]
-[assembly: AssemblyVersion("0.1.3.0")]
+[assembly: AssemblyVersion("0.1.4.0")]
 
 static class Lzms
 {
@@ -64,12 +64,26 @@ static class Job
     static string StartLink() { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), Name + ".lnk"); }
     static string DesktopLink() { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), Name + ".lnk"); }
 
-    /// Where the packed files start, or -1 when there are none.
+    /// Where a program's header says where its signature is (offset and size, 4 bytes each).
+    static long SignatureSlot(Stream s)
+    {
+        var r = new BinaryReader(s);
+        s.Position = 0x3C;
+        long optional = r.ReadUInt32() + 24;
+        s.Position = optional;
+        return optional + (r.ReadUInt16() == 0x20B ? 144 : 128);
+    }
+
+    /// Where the packed files start, or -1 when there are none. They are at the end of the
+    /// program, or just before its signature once it is signed.
     static long PackStart(Stream s)
     {
-        if (s.Length < 16) return -1;
-        s.Position = s.Length - 16;
         var r = new BinaryReader(s);
+        s.Position = SignatureSlot(s);
+        long signed = r.ReadUInt32();
+        long end = signed > 0 ? signed : s.Length;
+        if (end < 16 || end > s.Length) return -1;
+        s.Position = end - 16;
         long at = r.ReadInt64();
         return System.Text.Encoding.ASCII.GetString(r.ReadBytes(8)) == Magic ? at : -1;
     }
@@ -152,6 +166,8 @@ static class Job
                 {
                     s.Position = 0;
                     var stub = r.ReadBytes((int)start);
+                    // The signature stays behind with the files, so the header can't point to it.
+                    Array.Clear(stub, (int)SignatureSlot(new MemoryStream(stub)), 8);
                     f.Write(stub, 0, stub.Length);
                 }
             File.WriteAllLines(Path.Combine(dir, List), names.ToArray());
@@ -165,7 +181,7 @@ static class Job
         {
             var un = "\"" + Path.Combine(dir, "uninstall.exe") + "\"";
             k.SetValue("DisplayName", Name);
-            k.SetValue("DisplayVersion", "0.1.3");
+            k.SetValue("DisplayVersion", "0.1.4");
             k.SetValue("DisplayIcon", icon);
             k.SetValue("Publisher", "Halos");
             k.SetValue("InstallLocation", dir);
