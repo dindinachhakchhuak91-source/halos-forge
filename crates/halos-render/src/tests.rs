@@ -105,7 +105,7 @@ fn shaders_match_the_reference_effects() {
     let mut bad = Vec::new();
     for spec in catalog::EFFECTS {
         // Not one-picture operations, or with their own test below.
-        let skip = ["drop_shadow", "lut", "blur_fill"].contains(&spec.id);
+        let skip = ["drop_shadow", "lut", "blur_fill", halos_effects::light::ID].contains(&spec.id);
         if skip || spec.is_audio() || spec.stage == catalog::Stage::Transform || ["frame_blend", "optical_flow_blur", "blend_mode"].contains(&spec.id) {
             continue;
         }
@@ -200,6 +200,47 @@ fn luts_shadows_and_blurred_backgrounds() {
     let got = r.run(|fx, e| fx.step(e, t.clone(), &s, &Ctx { layer, ..cx() }));
     let p = got.px[5 * W + 5];
     assert!((p[0] - 0.5).abs() < 0.02 && p[3] > 0.98, "{p:?}");
+}
+
+#[test]
+fn advance_lighting_matches_the_reference_and_follows_the_light() {
+    use halos_effects::light::{self, p};
+    let Some(mut r) = rig() else { return };
+    // A gray disc on nothing, and a layer box that isn't the whole frame.
+    let disc = Image::generate(W, H, |x, y| {
+        let d = ((x as f32 - 63.5).powi(2) + (y as f32 - 35.5).powi(2)).sqrt();
+        let a = (24.5 - d).clamp(0.0, 1.0);
+        [0.6 * a, 0.5 * a, 0.4 * a, a]
+    });
+    let layer = LayerBox { center: [64.0, 36.0], half_w: [30.0, 0.0], half_h: [0.0, 30.0] };
+    let cpu_layer = light::Layer { center: layer.center, half_w: layer.half_w, half_h: layer.half_h };
+    let cx = Ctx { layer, ..cx() };
+    let t = r.upload(&disc);
+    let mut v = catalog::effect(light::ID).unwrap().defaults();
+    (v[p::X], v[p::Y], v[p::SHINE], v[p::COLOR + 2]) = (5.0, 40.0, 50.0, 180.0);
+    for contrast in [0.0, 80.0] {
+        v[p::CONTRAST] = contrast;
+        let mut want = disc.clone();
+        light::relight(&mut want, None, &v, 1.0, cpu_layer);
+        let step = Step { id: light::ID.into(), v: v.clone(), text: String::new() };
+        let got = r.run(|fx, e| fx.step(e, t.clone(), &step, &cx));
+        let (avg, worst) = diff(&got, &want);
+        println!("from the picture, contrast {contrast}: avg {avg:.4} worst {worst:.3}");
+        assert!(avg < 0.012, "contrast {contrast}: avg {avg}, worst {worst}");
+        let at = |x: usize, y: usize| got.px[y * W + x];
+        assert!(at(46, 36)[0] > at(82, 36)[0] + 0.1, "lit from the left: {:?} {:?}", at(46, 36), at(82, 36));
+        assert!(at(4, 4)[3] < 1e-3 && (at(64, 36)[3] - 1.0).abs() < 0.01);
+    }
+    // With a normal map: its left half faces left, its right half right.
+    let map = Image::generate(W, H, |x, _| if x < W / 2 { [0.15, 0.5, 0.8, 1.0] } else { [0.85, 0.5, 0.8, 1.0] });
+    let tm = r.upload(&map);
+    v[p::CONTRAST] = 0.0;
+    let mut want = disc.clone();
+    light::relight(&mut want, Some(&map), &v, 1.0, cpu_layer);
+    let got = r.run(|fx, e| fx.light(e, &t, Some(&tm), &v, &cx));
+    let (avg, worst) = diff(&got, &want);
+    assert!(worst < 0.02, "with a map: avg {avg}, worst {worst}");
+    assert!(got.px[36 * W + 56][0] > got.px[36 * W + 72][0] + 0.1);
 }
 
 #[test]

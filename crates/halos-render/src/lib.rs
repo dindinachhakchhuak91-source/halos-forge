@@ -357,6 +357,7 @@ impl Fx {
                 let b = self.blur(enc, &b, p(0) * k, p(0) * k, false, true, cx);
                 self.run(enc, 59, [&src, &b, &b], None, size, v, cx)
             }
+            halos_effects::light::ID => self.light(enc, &src, None, v, cx),
             "curves" => {
                 let pts = [p(1), p(2), p(3), p(4), p(5)].map(|x| x / 100.0);
                 let key = self.lut_for(hash_floats(1, &pts), || ([256, 1, 1], color::curve_lut(pts).into_iter().map(|y| [y; 3]).collect()));
@@ -375,6 +376,23 @@ impl Fx {
                 None => src,
             },
         }
+    }
+
+    /// Advance Lighting: `src` lit by the light in `v` (the effect's values). The surface
+    /// comes from `map`, a normal map laid over the same frame, or from the picture itself.
+    pub fn light(&mut self, enc: &mut wgpu::CommandEncoder, src: &Pic, map: Option<&Pic>, v: &[f32], cx: &Ctx) -> Pic {
+        use halos_effects::light::p;
+        let mut v: Vec<f32> = (0..p::COUNT).map(|i| v.get(i).copied().unwrap_or(0.0)).collect();
+        v.push(map.is_some() as u8 as f32);
+        let size = (src.w, src.h);
+        if let Some(m) = map.filter(|m| (m.w, m.h) == size) {
+            return self.run(enc, 60, [src, src, m], None, size, &v, cx);
+        }
+        v[p::COUNT] = 0.0;
+        let round = v[p::ROUNDNESS] * cx.scale;
+        let shape = self.blur(enc, src, round, round, false, true, cx);
+        let detail = self.blur(enc, src, 2.0 * cx.scale, 2.0 * cx.scale, false, true, cx);
+        self.run(enc, 60, [src, &shape, &detail], None, size, &v, cx)
     }
 
     /// `top` over `bottom` with a blend mode (index as in `halos_core::BlendMode`).

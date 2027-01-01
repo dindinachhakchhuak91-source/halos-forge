@@ -879,7 +879,7 @@ mod tests {
             return;
         }
         let mut h = sample();
-        assert_eq!(crate::tools::list().len(), 138, "the number AI.md gives");
+        assert_eq!(crate::tools::list().len(), 139, "the number AI.md gives");
         assert!(call(&mut h, "character_talk", &json!({ "sound": true })).unwrap_err().contains("add_sound"));
         // Half a second of tone, half a second of nothing.
         let path = std::env::temp_dir().join(format!("halos-lips-{}.wav", std::process::id()));

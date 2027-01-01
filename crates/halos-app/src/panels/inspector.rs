@@ -466,6 +466,56 @@ pub fn properties(ui: &mut egui::Ui, ed: &mut Editor) {
     });
 }
 
+/// Advance Lighting's Quality list and normal map. A quality this computer can't run is
+/// grayed out, with a note saying what it needs.
+fn light_controls(ui: &mut egui::Ui, ed: &Editor, fx: &mut halos_core::Effect, rel: i64) {
+    use halos_effects::light::{self, Quality};
+    let asked = Quality::from_value(fx.params.first().map_or(0.0, |p| p.at(rel as f32)));
+    let mut pick = asked;
+    row(ui, "Quality", |ui| {
+        egui::ComboBox::from_id_salt(("fx_light_quality", fx.id)).selected_text(asked.name()).show_ui(ui, |ui| {
+            for q in Quality::ALL {
+                let a = light::availability(q);
+                let r = ui.add_enabled(a.ready(), egui::Button::selectable(pick == q, q.name()));
+                if r.clicked() {
+                    pick = q;
+                }
+                if !a.ready() {
+                    r.on_disabled_hover_text(a.note());
+                }
+            }
+        });
+    });
+    if pick != asked
+        && let Some(p) = fx.params.first_mut()
+    {
+        p.set_at(rel, pick as usize as f32);
+    }
+    if light::usable(pick) != pick {
+        // Set on another computer: it still draws here, as Standard.
+        ui.label(RichText::new(format!("Shown as Standard here. {}", light::availability(pick).note())).size(11.0).color(theme::TEXT_DIM));
+    } else {
+        // What the grayed-out ones need, in short; the whole note shows on hover.
+        for (q, a) in Quality::ALL.map(|q| (q, light::availability(q))).iter().filter(|(_, a)| !a.ready()) {
+            ui.label(RichText::new(q.short_note(a)).size(11.0).color(theme::TEXT_DIM)).on_hover_text(a.note());
+        }
+    }
+    row(ui, "Normal map", |ui| {
+        let now = halos_core::light_map(&ed.project, &fx.text);
+        let name = now.and_then(|id| ed.project.media(id)).map_or("From the picture".to_string(), |m| m.name.clone());
+        egui::ComboBox::from_id_salt(("fx_light_map", fx.id)).selected_text(name).width(150.0).show_ui(ui, |ui| {
+            if ui.selectable_label(now.is_none(), "From the picture").clicked() {
+                fx.text.clear();
+            }
+            for m in ed.project.media.iter().filter(|m| m.kind != halos_core::MediaKind::Audio) {
+                if ui.selectable_label(now == Some(m.id), &m.name).clicked() {
+                    fx.text = m.id.0.to_string();
+                }
+            }
+        });
+    });
+}
+
 pub fn clip_effects(ui: &mut egui::Ui, ed: &mut Editor) {
     use halos_effects::catalog;
     if ed.selection.len() > 1 {
@@ -510,7 +560,15 @@ pub fn clip_effects(ui: &mut egui::Ui, ed: &mut Editor) {
                         ui.label(RichText::new(e).size(11.0).color(theme::TEXT_DIM));
                     }
                 }
+                let lighting = fx.kind == halos_effects::light::ID;
+                if lighting {
+                    light_controls(ui, ed, fx, rel);
+                }
                 for pi in 0..fx.params.len() {
+                    // Advance Lighting draws its own Quality list, with what each needs.
+                    if lighting && pi == halos_effects::light::p::QUALITY {
+                        continue;
+                    }
                     let ps = spec.and_then(|s| s.params.get(pi));
                     let label = ps.map_or("Value", |s| s.name);
                     match ps.map(|s| s.kind) {

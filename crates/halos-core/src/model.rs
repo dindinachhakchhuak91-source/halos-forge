@@ -1280,6 +1280,14 @@ impl Project {
 /// 1080-line frame; angle 135 = down-right).
 pub const DROP_SHADOW: &str = "drop_shadow";
 
+/// The picture or video an Advance Lighting effect uses as its normal map. The effect
+/// keeps the media's id as its text; nothing (the surface then comes from the picture
+/// itself) when it names none, or one that is gone or is only sound.
+pub fn light_map(project: &Project, text: &str) -> Option<Id> {
+    let id = Id(Uuid::parse_str(text.trim()).ok()?);
+    project.media(id).filter(|m| m.kind != MediaKind::Audio).map(|m| m.id)
+}
+
 impl Clip {
     /// Titles once kept their shadow in the title style; it is now the Drop Shadow
     /// effect. Turns a style shadow that is on into an effect that draws the same, and

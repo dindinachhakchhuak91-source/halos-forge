@@ -376,9 +376,25 @@ impl Job<'_> {
     fn steps(&mut self, mut pic: Pic, c: &Clip, rel: f32, layer: LayerBox) -> Pic {
         let cx = Ctx { seconds: rel / self.ed.seq().rate.as_f64().max(1.0) as f32, layer, ..self.cx };
         for s in steps(c, rel) {
+            // Advance Lighting with a normal map of its own: the map is drawn as the clip is.
+            if s.id == halos_effects::light::ID
+                && let Some(map) = self.light_map(c, &s.text, rel)
+            {
+                pic = self.run(|fx, e| fx.light(e, &pic, Some(&map), &s.v, &cx));
+                continue;
+            }
             pic = self.run(|fx, e| fx.step(e, pic, &s, &cx));
         }
         pic
+    }
+
+    /// The normal map an Advance Lighting effect names (a picture or video of the
+    /// project), placed, timed and masked like the clip itself.
+    fn light_map(&mut self, c: &Clip, text: &str, rel: f32) -> Option<Pic> {
+        let media = halos_core::light_map(&self.ed.project, text)?;
+        // An id of its own, so its frames don't take the place of the clip's.
+        let twin = Clip { id: c.id.variant(0x4c49_4748), source: ClipSource::Media(media), effects: Vec::new(), ..c.clone() };
+        Some(self.draw(&twin, View { rel, alpha: Some(1.0), shadow: false, source_offset: 0 }).1)
     }
 
     fn adjust(&mut self, below: Pic, c: &Clip) -> Pic {
@@ -642,6 +658,65 @@ mod tests {
         let px = r.shot(30, "text");
         let white = (0..W).filter(|x| px(*x, 135)[1] > 220).count();
         assert!(white > 30, "letters show: {white}");
+    }
+
+    #[test]
+    fn advance_lighting_lights_a_clip_from_the_picture_or_a_normal_map() {
+        use halos_effects::light::{self, p};
+        let Some(mut r) = rig() else { return };
+        r.add(0, solid([16, 18, 26, 255], 0));
+        let style = ShapeStyle { stroke: false, fill_color: [210, 170, 120, 255], ..ShapeStyle::new(ShapeKind::Ellipse, 520.0, 520.0) };
+        let id = r.add(1, Clip::new("ball", ClipSource::Shape { kind: ShapeKind::Ellipse, style }, 0, 60));
+        let plain = r.shot(10, "light_off");
+        let (l0, r0) = (plain(200, 135), plain(280, 135));
+        assert!(near(l0, r0), "flat before: {l0:?} {r0:?}");
+        // From the picture: the light is at the left, so the ball shades to the right.
+        let mut v = halos_effects::catalog::effect(light::ID).unwrap().defaults();
+        (v[p::X], v[p::Y], v[p::HEIGHT], v[p::ROUNDNESS], v[p::AMBIENT]) = (0.0, 30.0, 30.0, 120.0, 15.0);
+        r.change(id, |c| c.effects.push(effect(light::ID, &v)));
+        let px = r.shot(10, "light_standard");
+        let (l, rt) = (px(195, 135), px(285, 135));
+        assert!(l[0] > rt[0] + 25, "lit from the left: {l:?} {rt:?}");
+        assert!(near(px(20, 20), [16, 18, 26]), "the background isn't lit: {:?}", px(20, 20));
+        // With a normal map (a picture of the project): left half faces right, right half
+        // left, so the shading turns around although the light stays where it is.
+        let file = std::env::temp_dir().join(format!("halos-normals-{}.png", std::process::id()));
+        image::RgbaImage::from_fn(64, 64, |x, _| image::Rgba(if x < 32 { [235, 128, 150, 255] } else { [20, 128, 150, 255] })).save(&file).unwrap();
+        let mut m = MediaItem::new("normals.png", file.to_string_lossy(), halos_core::MediaKind::Image, "");
+        (m.width, m.height) = (64, 64);
+        let mid = m.id;
+        r.ed.project.media.push(m);
+        r.change(id, |c| c.effects[0].text = mid.0.to_string());
+        let mut turned = false;
+        for _ in 0..60 {
+            let px = r.shot(10, "light_map");
+            let (l, rt) = (px(195, 135), px(285, 135));
+            if rt[0] > l[0] + 25 {
+                turned = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        std::fs::remove_file(&file).ok();
+        assert!(turned, "the map decides the surface");
+        // The Inspector draws its controls, with a note for what this computer can't run.
+        r.ed.selection = vec![id];
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(320.0, 700.0));
+        let ed = &mut r.ed;
+        let mut out = r.ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| crate::panels::inspector::clip_effects(ui, ed));
+        out.textures_delta.clear();
+        let mut text = String::new();
+        for s in &out.shapes {
+            if let egui::Shape::Text(t) = &s.shape {
+                text += t.galley.text();
+                text.push('\n');
+            }
+        }
+        assert!(text.contains("Advance Lighting") && text.contains("Quality") && text.contains("Normal map") && text.contains("normals.png"), "{text}");
+        for q in [light::Quality::High, light::Quality::Detailed] {
+            let a = light::availability(q);
+            assert!(a.ready() || text.contains(&q.short_note(&a)), "a note for {q:?}: {text}");
+        }
     }
 
     #[test]

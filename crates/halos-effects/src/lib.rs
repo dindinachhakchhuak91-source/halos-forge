@@ -5,6 +5,7 @@ pub mod apply;
 pub mod catalog;
 pub mod color;
 pub mod image;
+pub mod light;
 pub mod transition;
 
 pub use apply::{Ctx, Motion, apply, motion};

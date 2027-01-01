@@ -37,6 +37,7 @@ fn P(i: i32) -> f32 { return u.p[i / 4][i % 4]; }
 
 fn sa(p: vec2f) -> vec4f { return textureSampleLevel(a, smp, p / u.size, 0.0); }
 fn sb(p: vec2f) -> vec4f { return textureSampleLevel(b, smp, p / u.size, 0.0); }
+fn sc(p: vec2f) -> vec4f { return textureSampleLevel(c, smp, p / u.size, 0.0); }
 // Transparent outside the picture, with a smooth one-pixel edge.
 fn inside(p: vec2f) -> f32 {
     let d = clamp(min(p, u.size - p) + 0.5, vec2f(0.0), vec2f(1.0));
@@ -182,6 +183,20 @@ fn to_box(p: vec2f) -> vec2f {
     return vec2f(dot(d, x) / max(dot(x, x), 1e-6), dot(d, y) / max(dot(y, y), 1e-6));
 }
 fn from_box(q: vec2f) -> vec2f { return u.box0.xy + u.box0.zw * q.x + u.box1.xy * q.y; }
+
+// Advance Lighting: how high the surface made from the picture is at p. b is the picture
+// blurred by Roundness (its outline swells like a pillow), c the picture blurred a little
+// (brighter parts stand out).
+fn light_height(p: vec2f) -> f32 {
+    let t = min(2.0 * sb(p).a - 1.0, 1.0);
+    // Outside the outline it drops away, so an edge's soft fringe faces outwards.
+    var rise = t * 8.0;
+    if (t >= 0.0) { rise = sqrt(t * (2.0 - t)); }
+    let d = sc(p);
+    var l = 0.0;
+    if (d.a > 1e-6) { l = luma(d.rgb / d.a); }
+    return rise * P(12) * u.scale + l * P(13) / 100.0 * 8.0 * u.scale;
+}
 
 fn catmull(p0: vec2f, p1: vec2f, p2: vec2f, p3: vec2f, t: f32, smooth_: f32) -> vec2f {
     let t2 = t * t; let t3 = t2 * t;
@@ -454,6 +469,41 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
             let x = textureLoad(a, vec2i(p), 0);
             let y = textureLoad(b, vec2i(p), 0);
             return x + vec4f(y.rgb * P(1) / 100.0, y.a) * (1.0 - x.a);
+        }
+        case 60: {
+            // Advance Lighting (same math as halos_effects::light::relight). P16: the
+            // surface comes from the normal map in c instead of from the picture.
+            let x = textureLoad(a, vec2i(p), 0);
+            if (x.a <= 1e-6) { return x; }
+            let depth = P(11) / 100.0;
+            var n = vec3f(0.0, 0.0, 1.0);
+            if (P(16) > 0.5) {
+                let m = textureLoad(c, vec2i(p), 0);
+                if (m.a > 1e-3) {
+                    let d = m.rgb / m.a * 2.0 - 1.0;
+                    n = vec3f(d.x * depth, select(-d.y, d.y, P(15) > 0.5) * depth, max(d.z, 0.05));
+                }
+            } else {
+                let e = max(u.scale, 1.0);
+                let gx = (light_height(p + vec2f(e, 0.0)) - light_height(p - vec2f(e, 0.0))) / (2.0 * e);
+                let gy = (light_height(p + vec2f(0.0, e)) - light_height(p - vec2f(0.0, e))) / (2.0 * e);
+                n = vec3f(-gx * depth, -gy * depth, 1.0);
+            }
+            n = normalize(n);
+            let reach = max(sqrt(dot(u.box0.zw, u.box0.zw) + dot(u.box1.xy, u.box1.xy)), 1.0);
+            let d = vec3f(from_box(vec2f(P(1), P(2)) / 50.0 - 1.0) - p, P(3) / 100.0 * reach);
+            let dist = max(length(d), 1e-3);
+            let l = d / dist;
+            let f = P(8) / 100.0;
+            let r = dist / reach;
+            let att = P(4) / 100.0 / (1.0 + f * f * 6.0 * r * r);
+            var diff = max(dot(n, l), 0.0);
+            let k = P(9) / 100.0;
+            let w = 0.5 * (1.0 - k) + 0.02;
+            diff += (sstep(0.45 - w, 0.45 + w, diff) - diff) * k;
+            let spec = pow(max(dot(n, normalize(l + vec3f(0.0, 0.0, 1.0))), 0.0), 32.0) * P(14) / 100.0;
+            let col = vec3f(P(5), P(6), P(7)) / 255.0;
+            return vec4f(clamp(x.rgb * (P(10) / 100.0 + col * att * diff) + x.a * col * att * spec, vec3f(0.0), vec3f(x.a)), x.a);
         }
         // ---- Transitions from a to b at P7
         case 70: { return mix(textureLoad(a, vec2i(p), 0), textureLoad(b, vec2i(p), 0), P(7)); }

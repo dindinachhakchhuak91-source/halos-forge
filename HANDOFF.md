@@ -17,9 +17,9 @@ done most recently and why, what is unfinished, and what the owner expects.
   README's download button links to that name. The owner wants to be **asked before any commit**.
 - **GitHub builds the installer** (`.github/workflows/build.yml`): on every push to `master` it runs
   the tests, builds `setup.exe`, and installs and uninstalls it (`installer/check.ps1`). To release,
-  raise the version in `installer/Setup.cs` and push a tag with that number (`v0.1.4`): it prepares
-  a **draft** release, which the owner publishes. `setup.exe` is not code-signed yet, but works when
-  it is. The plan is SignPath Foundation (free, but asks for a project with some reputation).
+  raise the version in `Cargo.toml` and `installer/Setup.cs` (the build stops if they differ) and
+  push a tag with that number (`v0.1.4`): it prepares a **draft** release, which the owner
+  publishes. `setup.exe` is not code-signed yet, but works when it is. The plan is SignPath Foundation (free, but asks for a project with some reputation).
 - **All tests pass**: `cargo test --workspace` (see §2 for counts).
 
 ---
@@ -165,7 +165,7 @@ From `AGENTS.md`: a feature isn't finished until an AI can use it.
 4. If it changes what an AI should know up front, update `INSTRUCTIONS` in `tools.rs` and
    the table in `AI.md`.
 
-There are **43 tools** today (list in `AI.md`).
+There are **139 tools** today (list in `AI.md`).
 
 ---
 
@@ -570,6 +570,36 @@ frames are pages (one per side), layers are parts, plus bones, keys and poses.
   ignored, saves the screens with `HALOS_TEST_PNG=folder`).
 - egui keeps one popup open at a time: no dropdown inside a popup menu.
 - Not done: automatic in-between frames for ordinary drawings, camera depth, lighting.
+
+### 6.15 Advance Lighting (2027-01-01)
+
+An effect (`advance_lighting`, Effects list, Stylize) that puts a movable light on a clip,
+after the Relight feature of the EzFrames After Effects plug-in.
+
+- **One definition**: `halos-effects/src/light.rs`: the settings' places (`light::p`), the
+  CPU version (`relight`) that the shader is tested against, and what each quality needs
+  (`Quality`, `gpus()` through DXGI, `availability`).
+- **The surface** (which way each pixel faces) comes from the picture itself: the outline,
+  blurred by Roundness, swells like a pillow, and brighter parts stand out (Detail). That is
+  **Standard**: two blurs and one pass (`Fx::light`, operation 60 in `fx.wgsl`), so it runs on
+  integrated graphics. Best on cut-out characters, titles and shapes; on a full-frame video it
+  is a spotlight with a little relief, not true shape.
+- **Normal map**: the effect's text is the id of a project picture or video
+  (`halos_core::light_map`). The compositor draws it with a twin of the clip (`Job::light_map`),
+  so it is placed, timed and masked like the clip. Inspector: the Normal map list.
+- **High and Detailed** are meant for maps made by an AI model. They are grayed out in the
+  Inspector's Quality list with a note when the computer has no graphics card with 4 / 6 GB of
+  its own memory, or when the model isn't installed. **The engine that makes those maps is not
+  built** (`light::ENGINE` is false), so today they are unavailable everywhere and an effect set
+  to them is drawn as Standard. Next step: pick the model (EzFrames uses MoGe-2, MIT, for its
+  standard one), run it as its own process, save the map as a video beside the project and set
+  it as the effect's map. Ask the owner before any model download.
+- **AI**: `set_light` (see AI.md). Tests: `light::tests`, the render crate's
+  `advance_lighting_matches_the_reference_and_follows_the_light`, the compositor's
+  `advance_lighting_lights_a_clip_from_the_picture_or_a_normal_map` (also draws the Inspector),
+  and `an_agent_can_light_a_clip_and_learns_what_this_computer_runs`.
+- Not done: dragging the light on the picture (it is set with Light X / Light Y), more than one
+  light per effect (add the effect again for another).
 
 ## 7. Earlier history (before 2026-12-14), short
 

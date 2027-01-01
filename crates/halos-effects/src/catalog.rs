@@ -47,6 +47,10 @@ const fn color(name: &'static str, channel: u8) -> ParamSpec {
     ParamSpec { name, min: 0.0, max: 255.0, default: 0.0, unit: "", kind: Kind::Color(channel) }
 }
 
+const fn color_of(name: &'static str, channel: u8, default: f32) -> ParamSpec {
+    ParamSpec { name, min: 0.0, max: 255.0, default, unit: "", kind: Kind::Color(channel) }
+}
+
 const fn choice(name: &'static str, options: &'static [&'static str], default: f32) -> ParamSpec {
     ParamSpec { name, min: 0.0, max: (options.len() - 1) as f32, default, unit: "", kind: Kind::Choice(options) }
 }
@@ -192,6 +196,32 @@ pub const EFFECTS: &[EffectSpec] = &[
     fx!("drop_shadow", "Drop Shadow", "Stylize", Canvas,
         [num("Distance", 0.0, 200.0, 12.0, "px"), num("Angle", -180.0, 180.0, 135.0, "°"), num("Radius", 0.0, 100.0, 12.0, "px"), num("Intensity", 0.0, 100.0, 60.0, "%"), color("Color", 0), color("Color G", 1), color("Color B", 2)],
         "A soft shadow behind the clip: text, shapes or pictures. Radius is how soft it is; Color is params 4-6 (red, green, blue 0-255)."),
+    EffectSpec {
+        id: crate::light::ID,
+        name: "Advance Lighting",
+        category: "Stylize",
+        stage: Stage::Canvas,
+        params: &[
+            choice("Quality", crate::light::QUALITIES, 0.0),
+            num("Light X", -100.0, 200.0, 30.0, "%"),
+            num("Light Y", -100.0, 200.0, 25.0, "%"),
+            num("Height", 1.0, 300.0, 40.0, "%"),
+            num("Intensity", 0.0, 400.0, 110.0, "%"),
+            color_of("Color", 0, 255.0),
+            color_of("Color G", 1, 255.0),
+            color_of("Color B", 2, 255.0),
+            num("Falloff", 0.0, 100.0, 40.0, "%"),
+            num("Contrast", 0.0, 100.0, 0.0, "%"),
+            num("Ambient", 0.0, 100.0, 35.0, "%"),
+            num("Depth", 0.0, 400.0, 100.0, "%"),
+            num("Roundness", 0.0, 200.0, 24.0, "px"),
+            num("Detail", 0.0, 100.0, 40.0, "%"),
+            num("Shine", 0.0, 100.0, 0.0, "%"),
+            toggle("Flip Map Y", false),
+        ],
+        text: Some("Normal map"),
+        about: "A light you can move over the clip, as if it had depth. Light X and Y place it across the clip (0-100 %), Height lifts it off the surface. Ambient is how bright the unlit parts stay; Contrast gives a hard, cel-shaded edge.",
+    },
     // Keying and masks.
     fx!("chroma_key", "Chroma Key", "Keying & Masks", Canvas,
         [num("Key Hue", 0.0, 360.0, 120.0, "°"), num("Tolerance", 0.0, 100.0, 30.0, ""), num("Softness", 0.0, 100.0, 15.0, ""), num("Min Saturation", 0.0, 100.0, 20.0, "%"), num("Spill Suppression", 0.0, 100.0, 60.0, "%")],
