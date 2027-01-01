@@ -14,7 +14,7 @@ function Assert($ok, $what) { if (-not $ok) { throw "FAILED: $what" }; Write-Hos
 function Test-Setup($exe, $dir) {
     $p = Start-Process $exe -ArgumentList '/S', "/D=$dir" -Wait -PassThru
     Assert ($p.ExitCode -eq 0) "$(Split-Path $exe -Leaf) installs"
-    foreach ($f in 'halos.exe', 'halos-mcp.exe', 'ffmpeg.exe', 'ffprobe.exe', 'FFmpeg license.txt', 'uninstall.exe') {
+    foreach ($f in 'halos.exe', 'halos-mcp.exe', 'ffmpeg.exe', 'ffprobe.exe', 'FFmpeg license.txt', 'Third-party licenses.txt', 'uninstall.exe') {
         Assert (Test-Path "$dir\$f") "$f is there"
     }
     $link = "$([Environment]::GetFolderPath('Programs'))\Halos Forge.lnk"

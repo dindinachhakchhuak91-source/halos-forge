@@ -15,6 +15,8 @@ from pathlib import Path
 
 from PIL import Image
 
+import licenses
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 CSC = r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
@@ -55,6 +57,11 @@ def compile_setup(out: Path, icon: Path, logo: Path, *extra: str):
 
 
 def main():
+    # Raise the version for every build that is sent to somebody, in both files.
+    version = re.search(r'"DisplayVersion", "([\d.]+)"', (HERE / "Setup.cs").read_text(encoding="utf-8"))[1]
+    cargo = re.search(r'^version = "([\d.]+)"', (ROOT / "Cargo.toml").read_text(encoding="utf-8"), re.M)[1]
+    if version != cargo:
+        sys.exit(f"installer/Setup.cs says {version}, but Cargo.toml says {cargo}.")
     halos = Path(sys.argv[1]).resolve()
     work = Path(sys.argv[2] if len(sys.argv) > 2 else tempfile.mkdtemp()).resolve()
     work.mkdir(parents=True, exist_ok=True)
@@ -62,6 +69,9 @@ def main():
     pic.save(work / "halos.ico", sizes=[(s, s) for s in (16, 24, 32, 48, 64, 128, 256)])
     pic.resize((208, 208), Image.LANCZOS).save(work / "logo.png")
     compile_setup(work / "stub.exe", work / "halos.ico", work / "logo.png")
+
+    # The licenses of the libraries and fonts inside the two programs.
+    (work / "licenses.txt").write_text(licenses.collect(), encoding="utf-8-sig", newline="\r\n")
 
     ff = Path(shutil.which("ffmpeg")).resolve().parent
     files = {
@@ -71,6 +81,7 @@ def main():
         "halos.ico": work / "halos.ico",
         "ffmpeg.exe": ff / "ffmpeg.exe",
         "ffprobe.exe": ff / "ffprobe.exe",
+        "Third-party licenses.txt": work / "licenses.txt",
         # FFmpeg is GPL: its license and where its source is go along with it.
         "FFmpeg license.txt": ff.parent / "LICENSE",
         "FFmpeg readme.txt": ff.parent / "README.txt",
@@ -95,8 +106,6 @@ def main():
     # that signing adds nothing in between and setup.exe still finds its files.
     pad = b"\0" * (-(len(stub) + body.tell()) % 8)
     setup.write_bytes(stub + body.getvalue() + pad + struct.pack("<q", len(stub)) + b"HALOSPK1")
-    # The version is in Setup.cs: raise it for every build that is sent to somebody.
-    version = re.search(r'"DisplayVersion", "([\d.]+)"', (HERE / "Setup.cs").read_text(encoding="utf-8"))[1]
     out = Path(sys.argv[3] if len(sys.argv) > 3 else ROOT) / f"HalosForge-{version}.zip"
     with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
         z.write(setup, "setup.exe")

@@ -14,7 +14,7 @@ Inspector/Properties/Effects (right), multi-track timeline (bottom), and top-lev
 | Language / build | Rust (installed: 1.97.1), Cargo workspace | Requested; workspace keeps engine separate from UI |
 | UI | **egui + eframe** (wgpu backend), **egui_dock** for panels | Immediate-mode is a good fit for timelines and custom widgets; draws on the same GPU device as the renderer, so the preview needs no copy |
 | GPU rendering / effects | **wgpu** + WGSL shaders | Every effect is a shader pass; cross-platform (DX12/Vulkan/Metal) |
-| Video/audio decode & encode | **FFmpeg** via `ffmpeg-next` (dynamic link, LGPL build) | Only realistic way to support MP4/MOV/MKV/H.264/H.265/ProRes etc. **Not installed yet** — see §8 |
+| Video/audio decode & encode | **FFmpeg**, run as a separate process | Only realistic way to support MP4/MOV/MKV/H.264/H.265/ProRes etc. |
 | Audio playback | `cpal` | Low-latency output on WASAPI/CoreAudio/ALSA |
 | Audio resampling / DSP | `rubato`, hand-written DSP (biquad EQ, compressor) | Small, dependency-light |
 | Images | `image` crate (PNG/JPG/WebP/TIFF) | Stills and image sequences |
@@ -220,11 +220,10 @@ Realistic expectation: phases 0–4 give a usable cutter; 5–8 make it a real e
 ---
 
 ## 8. Open decisions / prerequisites
-1. **FFmpeg is not installed.** Plan: download the shared LGPL FFmpeg dev build for Windows
-   (headers + .lib + .dll), set `FFMPEG_DIR`, ship the DLLs next to the exe. Alternative:
-   vcpkg (`vcpkg install ffmpeg:x64-windows`), slower but reproducible.
-2. **License**: dynamic-linked LGPL FFmpeg keeps the app closable-source; using GPL parts
-   (x264/x265 encoders) would make the distributed app GPL. Hardware encoders avoid this.
+1. **FFmpeg** (decided): Halos runs `ffmpeg` and `ffprobe` as separate programs, and the
+   installer includes them. Nothing is linked into the app.
+2. **License** (decided): Halos is open source under the MIT License. The included FFmpeg is a
+   GPL v3 build, and its license is installed with it.
 3. **UI toolkit**: egui recommended (above). Alternatives — Slint (more "designed" look,
    less flexible custom widgets) or iced. Changing later is expensive, so decide now.
 4. **App name**: mockup says *Halos*, folder is *Editorz* — plan uses `halos-*` crates.

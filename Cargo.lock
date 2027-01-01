@@ -1662,7 +1662,7 @@ dependencies = [
 
 [[package]]
 name = "halos-agent"
-version = "0.1.0"
+version = "0.1.4"
 dependencies = [
  "ab_glyph",
  "halos-audio",
@@ -1678,11 +1678,11 @@ dependencies = [
 
 [[package]]
 name = "halos-anim"
-version = "0.1.0"
+version = "0.1.4"
 
 [[package]]
 name = "halos-app"
-version = "0.1.0"
+version = "0.1.4"
 dependencies = [
  "eframe",
  "egui",
@@ -1708,7 +1708,7 @@ dependencies = [
 
 [[package]]
 name = "halos-audio"
-version = "0.1.0"
+version = "0.1.4"
 dependencies = [
  "clap-sys",
  "cpal",
@@ -1725,7 +1725,7 @@ dependencies = [
 
 [[package]]
 name = "halos-core"
-version = "0.1.0"
+version = "0.1.4"
 dependencies = [
  "halos-effects",
  "miniz_oxide 0.8.9",
@@ -1739,14 +1739,15 @@ dependencies = [
 
 [[package]]
 name = "halos-effects"
-version = "0.1.0"
+version = "0.1.4"
 dependencies = [
  "rayon",
+ "windows 0.62.2",
 ]
 
 [[package]]
 name = "halos-export"
-version = "0.1.0"
+version = "0.1.4"
 dependencies = [
  "halos-audio",
  "halos-core",
@@ -1757,7 +1758,7 @@ dependencies = [
 
 [[package]]
 name = "halos-media"
-version = "0.1.0"
+version = "0.1.4"
 dependencies = [
  "image",
  "rayon",
@@ -1766,7 +1767,7 @@ dependencies = [
 
 [[package]]
 name = "halos-render"
-version = "0.1.0"
+version = "0.1.4"
 dependencies = [
  "halos-effects",
  "pollster",

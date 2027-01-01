@@ -59,3 +59,5 @@ The code is under the [MIT License](LICENSE).
 The download also contains [FFmpeg](https://ffmpeg.org), a separate program under the GPL v3. It is
 the unmodified "full" build from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/); its source is at
 [github.com/FFmpeg/FFmpeg](https://github.com/FFmpeg/FFmpeg), and its license is installed with it.
+The licenses of the Rust libraries and fonts built into the app are installed as
+`Third-party licenses.txt`.

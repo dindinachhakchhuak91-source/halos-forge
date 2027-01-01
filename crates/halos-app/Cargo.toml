@@ -1,11 +1,11 @@
 [package]
 name = "halos-app"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 
 [dependencies]
 rayon = "1.12.0"
-halos-core = { version = "0.1.0", path = "../halos-core" }
+halos-core = { path = "../halos-core" }
 halos-media = { path = "../halos-media" }
 halos-agent = { path = "../halos-agent" }
 # Playback sound (the sound card output is only built for the app).

@@ -1,6 +1,6 @@
 [package]
 name = "halos-agent"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 description = "Halos for AI: every editing tool as JSON, over MCP or inside the app"
 

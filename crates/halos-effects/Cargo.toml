@@ -1,7 +1,11 @@
 [package]
 name = "halos-effects"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 
 [dependencies]
 rayon = "1.12.0"
+
+# Graphics memory of this computer's chips, for what Advance Lighting can run.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }

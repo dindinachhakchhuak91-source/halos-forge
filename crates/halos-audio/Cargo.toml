@@ -1,6 +1,6 @@
 [package]
 name = "halos-audio"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 
 # The mixer (what is heard when) is shared by the app and the AI tools; the sound card
