@@ -28,6 +28,14 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
+    // Or to make one normal map for Advance Lighting, which a graphics driver may not survive.
+    let mut args = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned());
+    if args.next().is_some_and(|a| a == halos_normals::MAKE) {
+        if let Some(job) = args.next() {
+            halos_normals::answer(&job);
+        }
+        return Ok(());
+    }
     let mut wgpu_options = eframe::NativeOptions::default().wgpu_options;
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
         // Draw on the GPU the screen is plugged into (see gpu.rs).

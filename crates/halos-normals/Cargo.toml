@@ -1,0 +1,19 @@
+[package]
+name = "halos-normals"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+description = "Normal maps made by an AI model, for Advance Lighting's High and Detailed qualities"
+
+[dependencies]
+halos-effects = { path = "../halos-effects" }
+halos-media = { path = "../halos-media" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+flate2 = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+half = "2"
+# Runs the model. The library itself (onnxruntime.dll, with DirectML for any DirectX 12
+# card) is loaded when a map is made, never when Halos starts.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "directml", "half", "api-24"] }

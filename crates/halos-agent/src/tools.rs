@@ -35,7 +35,7 @@ Sound: audio clips have volume_db, fades (audio_fade effect) and other audio_ ef
 
 Audio Edit is a full audio editor of its own (voice cleaning, multitrack, effects, text editing, mixing): the sound_ tools, with get_sound_edit first. There all times are SECONDS, also plain numbers, and undo is sound_undo. To make somebody's voice sound good: sound_add the file (or from_video:true for the video's sound), sound_voice {\"fix\":true}, sound_measure to check, then sound_save (to_video:true puts it back on the video). Edit talking with sound_text (hear, then cut ums or phrases). You can't listen: check with sound_measure (loudness, problems) and sound_look (a picture by pitch).
 
-Lighting: set_light puts a movable light on any clip (Advance Lighting), shading it as if it had depth: x/y in percent across the clip, height, color, ambient, contrast. It works on every computer; a normal map of the clip (`map`) gives a true surface. Keyframe x/y to sweep the light. Check with snapshot.
+Lighting: set_light puts a movable light on any clip (Advance Lighting), shading it as if it had depth: x/y in percent across the clip, height, color, ambient, contrast. It works on every computer. For a photo or video, make_light_map has an AI model work out the true shapes in it first (needs a graphics card, and the user's yes to a download the first time). Keyframe x/y to sweep the light. Check with snapshot.
 
 Shadows: any clip (text, shape, picture) gets a shadow from the drop_shadow effect: add_effect {\"effect\":\"drop_shadow\",\"params\":[Distance px, Angle ° (135 = down-right), Radius px (softness), Intensity %, Red, Green, Blue]}, e.g. [12,135,16,60,0,0,0]. No shadow on titles unless the user asks for one; it is only for text whose color is close to what is behind it (white text over a bright sky). Text that already stands out (white on a dark background, or on a colored box like a label chip) gets none. Check with snapshot.
 
@@ -80,6 +80,8 @@ pub fn list() -> Vec<ToolDef> {
     // The rest of the drawing tools, right after the animation's.
     let at = v.iter().position(|t| t.name == "clear_drawing").map_or(v.len(), |i| i + 1);
     v.splice(at..at, crate::canvas_tools::list().into_iter().chain(crate::image_tools::list()).chain(crate::photo_tools::list()).chain(crate::character_tools::list()));
+    let at = v.iter().position(|t| t.name == "set_light").map_or(v.len(), |i| i + 1);
+    v.splice(at..at, crate::light_tools::list());
     v.extend(crate::sound_tools::list());
     v
 }
@@ -123,7 +125,7 @@ fn base_list() -> Vec<ToolDef> {
         tool("set_mask_path", "Replace a mask's points; with keyframe:true it becomes a keyframe at `at` (same number of points in every keyframe makes it morph).", json!({ "clip": clip.clone(), "mask": s("Mask id or name"), "points": json!({ "type": "array" }), "at": t("Default the playhead"), "keyframe": b("Animate the path") }), &["clip", "mask", "points"]),
         tool("remove_mask", "Delete a mask from a clip.", json!({ "clip": clip.clone(), "mask": s("Mask id or name") }), &["clip", "mask"]),
         tool("add_effect", "Add an effect from the catalog (describe topic:effects; Glow, blurs, keying, stylize, LUT, sound...) to a clip. Picture effects go on video-track clips, sound effects (audio_...: EQ, compressor, reverb, voice, noise removal, fade) on audio-track clips. The lut effect needs `file`. Its params become effects.N.params.M properties to set or keyframe with set_property. Shape Morph (\"shape_morph\", on shape clips) turns the shape into another: params [into (0 Circle, 1 Square, 2 Rounded Square, 3 Triangle, 4 Diamond, 5 Star, 6 Hexagon), amount %]; keyframe amount 0 -> 100 with curve \"bounce\" for a springy morph.", json!({ "clip": clip.clone(), "effect": s("Effect id"), "params": json!({ "type": "array", "items": { "type": "number" }, "description": "Values in catalog order (default the catalog defaults)" }), "file": s("For lut: path of a .cube file") }), &["clip", "effect"]),
-        tool("set_light", "Advance Lighting: a light you can move over a clip, as if the picture had depth (relighting). Adds the effect to the clip, or changes the one it has; only what you give changes. `x`/`y` place the light across the clip in percent (0,0 its top-left corner, 100,100 bottom-right; outside that is allowed), `height` lifts it off the surface (percent of the clip's half diagonal: low = raking light with strong shading, high = flat and even), `intensity` percent, `color` [r,g,b], `falloff` 0-100 (how fast it dims with distance), `ambient` 0-100 (how bright unlit parts stay), `contrast` 0-100 (100 = hard cel-shaded edge), `shine` 0-100 (glossy highlight). The surface: by default it is worked out from the picture itself (`roundness` px: how far in from the outline it curves; `detail` 0-100: how much brighter parts stand out; `depth` percent: how strong the relief is), which suits cut-out characters, titles and shapes best. `map` names a project picture or video that is a normal map of the clip (same framing and timing) for a true surface; \"none\" goes back. `quality`: standard (any computer), high or detailed (AI-made maps; they need a graphics card and a model, and fall back to standard where those are missing: the reply's `lighting` says what this computer can run and why not). With keyframe:true the numbers are keyframed at `at`, to move the light over time. The effect's values are also effects.N.params.M for set_property. Check with snapshot. E.g. {\"clip\":\"Hero\",\"x\":15,\"y\":20,\"height\":35,\"color\":[255,190,120],\"ambient\":25}.", json!({ "clip": clip.clone(), "x": n("Light across the clip, percent"), "y": n("Light down the clip, percent"), "height": n("Percent, 1-300"), "intensity": n("Percent, 0-400"), "color": json!({ "type": "array", "items": { "type": "number" }, "description": "[r, g, b] 0-255" }), "falloff": n("0-100"), "contrast": n("0-100"), "ambient": n("0-100"), "depth": n("Percent, 0-400"), "roundness": n("px of a 1080-line frame, 0-200"), "detail": n("0-100"), "shine": n("0-100"), "quality": json!({ "type": "string", "enum": ["standard", "high", "detailed"] }), "map": s("Media id or name of a normal map, or \"none\""), "flip_map_y": b("The map's green points down"), "on": b("Switch the effect on or off"), "at": t("Sequence time of the keyframe; default the playhead"), "keyframe": b("Keyframe the numbers given") }), &["clip"]),
+        tool("set_light", "Advance Lighting: a light you can move over a clip, as if the picture had depth (relighting). Adds the effect to the clip, or changes the one it has; only what you give changes. `x`/`y` place the light across the clip in percent (0,0 its top-left corner, 100,100 bottom-right; outside that is allowed), `height` lifts it off the surface (percent of the clip's half diagonal: low = raking light with strong shading, high = flat and even), `intensity` percent, `color` [r,g,b], `falloff` 0-100 (how fast it dims with distance), `ambient` 0-100 (how bright unlit parts stay), `contrast` 0-100 (100 = hard cel-shaded edge), `shine` 0-100 (glossy highlight). The surface: by default it is worked out from the picture itself (`roundness` px: how far in from the outline it curves; `detail` 0-100: how much brighter parts stand out; `depth` percent: how strong the relief is), which suits cut-out characters, titles and shapes best. `map` names a project picture or video that is a normal map of the clip (same framing and timing) for a true surface; \"none\" goes back. `quality`: standard (any computer), high or detailed (an AI-made map: make it with make_light_map, which also sets the quality; without one it is drawn as standard, as the reply's `lighting` says). With keyframe:true the numbers are keyframed at `at`, to move the light over time. The effect's values are also effects.N.params.M for set_property. Check with snapshot. E.g. {\"clip\":\"Hero\",\"x\":15,\"y\":20,\"height\":35,\"color\":[255,190,120],\"ambient\":25}.", json!({ "clip": clip.clone(), "x": n("Light across the clip, percent"), "y": n("Light down the clip, percent"), "height": n("Percent, 1-300"), "intensity": n("Percent, 0-400"), "color": json!({ "type": "array", "items": { "type": "number" }, "description": "[r, g, b] 0-255" }), "falloff": n("0-100"), "contrast": n("0-100"), "ambient": n("0-100"), "depth": n("Percent, 0-400"), "roundness": n("px of a 1080-line frame, 0-200"), "detail": n("0-100"), "shine": n("0-100"), "quality": json!({ "type": "string", "enum": ["standard", "high", "detailed"] }), "map": s("Media id or name of a normal map, or \"none\""), "flip_map_y": b("The map's green points down"), "on": b("Switch the effect on or off"), "at": t("Sequence time of the keyframe; default the playhead"), "keyframe": b("Keyframe the numbers given") }), &["clip"]),
         tool("set_transition", "Put a transition on a clip's start or end, or remove it (describe topic:transitions lists them: cross_dissolve, dip_black, wipe, push, zoom...). On a cut between two touching clips it joins them; on a free edge the clip comes from or goes to what's below. On audio clips any transition is a fade. E.g. {\"clip\":\"Shot 1\",\"edge\":\"out\",\"transition\":\"cross_dissolve\",\"duration\":\"0.5s\"}.", json!({ "clip": clip.clone(), "edge": json!({ "type": "string", "enum": ["in", "out"] }), "transition": s("Transition id, or \"none\""), "duration": t("Default 1s"), "params": json!({ "type": "array", "items": { "type": "number" }, "description": "Its settings in catalog order (default the catalog defaults)" }) }), &["clip", "edge", "transition"]),
         tool("add_track", "Add a video or audio track.", json!({ "kind": json!({ "type": "string", "enum": ["video", "audio"] }), "position": json!({ "type": "string", "enum": ["top", "bottom"], "description": "Video: top = new top layer (default). Audio: always after the others" }), "name": s("Custom name (default V#/A#)") }), &["kind"]),
         tool("update_track", "Rename, lock, hide/show (enabled), solo or recolor a track.", json!({ "track": track.clone(), "name": s(""), "locked": b(""), "enabled": b("Visible/audible"), "solo": b(""), "color": rgba("Track color, or null for default") }), &["track"]),
@@ -207,7 +209,7 @@ pub(crate) fn seq(h: &dyn Host) -> &Sequence {
     &h.project().sequences[h.seq_index()]
 }
 
-fn rate(h: &dyn Host) -> FrameRate {
+pub(crate) fn rate(h: &dyn Host) -> FrameRate {
     seq(h).rate
 }
 
@@ -272,7 +274,7 @@ fn clip_id(h: &dyn Host, key: &str) -> Result<Id, String> {
     pick("clip", key, seq(h).tracks.iter().flat_map(|t| t.clips.iter().map(|c| (c.id, c.name.clone(), ())))).map(|(i, _)| i)
 }
 
-fn clip_of(h: &dyn Host, args: &Value, key: &str) -> Result<Clip, String> {
+pub(crate) fn clip_of(h: &dyn Host, args: &Value, key: &str) -> Result<Clip, String> {
     let id = clip_id(h, need_str(args, key)?)?;
     Ok(seq(h).find_clip(id).map(|(_, c)| c.clone()).expect("found above"))
 }
@@ -605,22 +607,24 @@ pub fn new_effect(id: &str, params: Option<&[f32]>) -> Option<Effect> {
 }
 
 /// What Advance Lighting can do on this computer: each quality with whether it runs here
-/// and, if not, what it needs. `asked`: the quality an effect is set to.
-fn lighting_report(asked: Option<halos_effects::light::Quality>) -> Value {
+/// and, if not, what it needs. `asked`: the quality an effect is set to, and `mapped`
+/// whether it has a map to draw it with.
+fn lighting_report(asked: Option<halos_effects::light::Quality>, mapped: bool) -> Value {
     use halos_effects::light::{self, Quality};
     let mut v = json!({
         "qualities": Quality::ALL.iter().map(|q| {
             let a = light::availability(*q);
-            json!({ "quality": q.name().to_lowercase(), "available": a.ready(), "needs": if a.ready() { Value::Null } else { json!(a.note()) } })
+            json!({ "quality": q.name().to_lowercase(), "available": a.ready(), "download_mb": halos_normals::to_download(*q) / 1_000_000, "needs": if a.ready() { Value::Null } else { json!(a.note()) } })
         }).collect::<Vec<_>>(),
         "graphics": light::gpus().iter().map(|g| json!({ "name": g.name, "memory_gb": (g.memory_mb as f64 / 102.4).round() / 10.0 })).collect::<Vec<_>>(),
     });
     if let Some(q) = asked {
-        let used = light::usable(q);
+        let used = if mapped { q } else { Quality::Standard };
         v["quality"] = json!(q.name().to_lowercase());
         v["drawn_as"] = json!(used.name().to_lowercase());
         if used != q {
-            v["note"] = json!(light::availability(q).note());
+            let a = light::availability(q);
+            v["note"] = json!(if matches!(a, light::Availability::NeedsGpu(_)) { a.note().to_string() } else { format!("There is no {} map of this clip yet: make_light_map makes it", q.name()) });
         }
     }
     v
@@ -684,7 +688,8 @@ fn set_light(h: &mut dyn Host, args: &Value) -> Result<Value, String> {
         }
     }
     let fx = c.effects[n].clone();
-    let map = halos_core::light_map(h.project(), &fx.text).and_then(|id| h.project().media(id)).map(|m| m.name.clone());
+    let quality = fx.params[p::QUALITY].at(rel as f32);
+    let map = halos_core::light_map(h.project(), &fx.text).filter(|m| m.suits(quality)).and_then(|m| h.project().media(m.media)).map(|m| m.name.clone());
     apply(h, Edit::ReplaceClip { clip: c })?;
     let at = rel as f32;
     let color = [0, 1, 2].map(|k| fx.params[p::COLOR + k].at(at));
@@ -695,7 +700,7 @@ fn set_light(h: &mut dyn Host, args: &Value) -> Result<Value, String> {
         "light": { "x": fx.params[p::X].at(at), "y": fx.params[p::Y].at(at), "height": fx.params[p::HEIGHT].at(at), "intensity": fx.params[p::INTENSITY].at(at), "color": color },
         "surface": if map.is_some() { "normal map" } else { "from the picture" },
         "map": map,
-        "lighting": lighting_report(Some(Quality::from_value(fx.params[p::QUALITY].at(at)))),
+        "lighting": lighting_report(Some(Quality::from_value(quality)), map.is_some()),
         "params": spec.params.iter().enumerate().map(|(i, s)| json!({ "property": format!("effects.{n}.params.{i}"), "name": s.name })).collect::<Vec<_>>(),
     }))
 }
@@ -713,15 +718,15 @@ const ANIMATION_TOOLS: [&str; 33] = [
 const FRAME_TOOLS: [&str; 8] = ["get_animation", "set_animation", "add_frame", "set_frame", "delete_frame", "set_onion", "add_sound", "remove_sound"];
 /// Tools that work on the video edit's sequence. The rest (projects, media, undo,
 /// playhead, snapshot, export...) work on whichever sequence is open.
-const EDIT_TOOLS: [&str; 34] = [
-    "set_light", "get_clip", "add_media_clip", "add_title", "add_shape", "add_solid", "update_clip", "move_clip", "trim_clip", "split", "delete_clips", "set_property", "remove_keyframe", "set_curve", "add_mask",
+const EDIT_TOOLS: [&str; 35] = [
+    "set_light", "make_light_map", "get_clip", "add_media_clip", "add_title", "add_shape", "add_solid", "update_clip", "move_clip", "trim_clip", "split", "delete_clips", "set_property", "remove_keyframe", "set_curve", "add_mask",
     "set_mask_path", "remove_mask", "add_effect", "set_transition", "add_track", "update_track", "remove_track", "set_sequence", "add_marker", "remove_marker", "set_in_out", "select",
     "add_adjustment_layer", "duplicate_clips", "copy_look", "set_speed", "freeze_frame", "import_subtitles", "export_subtitles",
 ];
 
 /// Opens the sequence a tool works on: the animation's for animation tools, the video
 /// edit's for clip and track tools (each made if missing).
-fn open_sequence_for(h: &mut dyn Host, name: &str) {
+pub fn open_sequence_for(h: &mut dyn Host, name: &str) {
     let p = h.project();
     // So do characters, whose pages are frames; their own tools open them.
     if crate::character_tools::NAMES.contains(&name) {
@@ -1232,6 +1237,7 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Result<Value, String>
             }))
         }
         "set_light" => set_light(h, args),
+        crate::light_tools::NAME => crate::light_tools::call(h, args),
         "set_transition" => {
             let c = clip_of(h, args, "clip")?;
             let kind = need_str(args, "transition")?;
@@ -2685,7 +2691,7 @@ fn describe(topic: &str) -> Result<Value, String> {
         "transitions" => json!(halos_effects::catalog::TRANSITIONS.iter().map(|t| json!({ "id": t.id, "name": t.name, "about": t.about, "params": t.params.iter().map(|p| json!({ "name": p.name, "min": p.min, "max": p.max, "default": p.default, "unit": p.unit, "options": match p.kind { halos_effects::catalog::Kind::Choice(o) => json!(o), _ => Value::Null } })).collect::<Vec<_>>() })).collect::<Vec<_>>()),
         "shapes" => json!({ "kinds": ShapeKind::ALL, "style_example": ShapeStyle::new(ShapeKind::Rectangle, 400.0, 300.0), "about": "Patch clip.source.Shape.style with update_clip: fill_kind Solid/Linear/Radial/Media, feather, invert, stroke..." }),
         "title" => json!({ "style_example": TitleStyle::default(), "about": "Patch clip.source.Title with update_clip, e.g. {\"source\":{\"Title\":{\"text\":\"New\",\"style\":{\"size\":120}}}}" }),
-        "lighting" => lighting_report(None),
+        "lighting" => lighting_report(None, false),
         t => return Err(format!("no topic {t}: clip, edits, effects, transitions, shapes, title, lighting")),
     })
 }

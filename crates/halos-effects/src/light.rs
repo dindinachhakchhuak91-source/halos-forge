@@ -64,8 +64,10 @@ impl Quality {
     pub fn needs_gb(self) -> f32 {
         match self {
             Quality::Standard => 0.0,
-            Quality::High => 4.0,
-            Quality::Detailed => 6.0,
+            // Measured: the small model takes 0.7 GB, and the editor wants some too.
+            Quality::High => 2.0,
+            // 2.7 GB for the large one.
+            Quality::Detailed => 4.0,
         }
     }
 }
@@ -74,6 +76,9 @@ impl Quality {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Gpu {
     pub name: String,
+    /// Its place in Windows' list of graphics chips (DXGI), which is how DirectML is told
+    /// which one to use.
+    pub adapter: i32,
     /// Memory of its own, in MB. Chips built into the processor have next to none.
     pub memory_mb: u64,
 }
@@ -90,7 +95,7 @@ pub enum Availability {
     Ready,
     /// The graphics hardware isn't enough. The note says what is needed and what is here.
     NeedsGpu(String),
-    /// The hardware would do, but the AI model that makes the map isn't installed.
+    /// The hardware would do, but the AI model that makes the map has to be downloaded.
     NeedsModel(String),
 }
 
@@ -114,7 +119,7 @@ impl Quality {
         match a {
             Availability::Ready => String::new(),
             Availability::NeedsGpu(_) => format!("{} needs a {:.0} GB graphics card.", self.name(), self.needs_gb()),
-            Availability::NeedsModel(_) => format!("{}: AI model not installed.", self.name()),
+            Availability::NeedsModel(_) => format!("{} downloads its AI model first.", self.name()),
         }
     }
 }
@@ -138,7 +143,7 @@ pub fn availability_with(q: Quality, gpus: &[Gpu], model: bool) -> Availability 
         return Availability::NeedsGpu(format!("{} needs a graphics card with at least {need:.0} GB of its own memory (NVIDIA GTX 16 or RTX, Radeon RX 6000 or newer). {here}", q.name()));
     }
     if !model {
-        return Availability::NeedsModel(format!("{} needs its AI model, which isn't installed.", q.name()));
+        return Availability::NeedsModel(format!("{} needs its AI model, which is downloaded once.", q.name()));
     }
     Availability::Ready
 }
@@ -153,25 +158,38 @@ pub fn usable(q: Quality) -> Quality {
     if availability(q).ready() { q } else { Quality::Standard }
 }
 
-/// Where a quality's AI model is kept.
-pub fn model_file(q: Quality) -> Option<std::path::PathBuf> {
-    let name = match q {
-        Quality::Standard => return None,
-        Quality::High => "high.onnx",
-        Quality::Detailed => "detailed.onnx",
-    };
-    let base = std::env::var_os("LOCALAPPDATA").or_else(|| std::env::var_os("HOME"))?;
-    Some(std::path::Path::new(&base).join("Halos").join("Lighting").join(name))
+/// Where the AI models, the library that runs them and the maps they made are kept.
+pub fn folder() -> std::path::PathBuf {
+    if let Some(d) = std::env::var_os("HALOS_LIGHTING") {
+        return d.into();
+    }
+    std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir).join("Halos").join("Lighting")
 }
 
-/// Is the AI model for `q` there? No build of Halos makes AI maps yet, so this is false
-/// until that engine exists, whatever is in the folder.
+/// What runs the models: ONNX Runtime, and DirectML for any DirectX 12 card.
+pub const LIBRARIES: [&str; 2] = ["DirectML.dll", "onnxruntime.dll"];
+
+/// The file of a quality's AI model, in [`folder`].
+pub fn model_file(q: Quality) -> Option<&'static str> {
+    match q {
+        Quality::Standard => None,
+        Quality::High => Some("metric3d-small.onnx"),
+        Quality::Detailed => Some("metric3d-large.onnx"),
+    }
+}
+
+/// Is everything there that makes maps of quality `q`? A file only gets its name once it
+/// has arrived whole.
 pub fn model_installed(q: Quality) -> bool {
-    ENGINE && model_file(q).is_some_and(|f| f.is_file())
+    let dir = folder();
+    model_file(q).is_some_and(|m| LIBRARIES.iter().chain([&m]).all(|f| dir.join(f).is_file()))
 }
 
-/// Whether this build can run the AI models that make normal maps.
-const ENGINE: bool = false;
+/// The graphics card maps are made on: the one with the most memory of its own. Chips
+/// built into the processor are left alone; the models make their drivers give up.
+pub fn best_gpu() -> Option<&'static Gpu> {
+    gpus().iter().max_by_key(|g| g.memory_mb)
+}
 
 /// The graphics chips of this computer, looked up once. Software renderers are left out.
 pub fn gpus() -> &'static [Gpu] {
@@ -193,9 +211,9 @@ fn find_gpus() -> Vec<Gpu> {
                 continue;
             }
             let end = d.Description.iter().position(|c| *c == 0).unwrap_or(d.Description.len());
-            let gpu = Gpu { name: String::from_utf16_lossy(&d.Description[..end]).trim().to_string(), memory_mb: (d.DedicatedVideoMemory / (1024 * 1024)) as u64 };
+            let gpu = Gpu { adapter: i as i32, name: String::from_utf16_lossy(&d.Description[..end]).trim().to_string(), memory_mb: (d.DedicatedVideoMemory / (1024 * 1024)) as u64 };
             // The same chip is listed once per screen connection on some drivers.
-            if !out.contains(&gpu) {
+            if !out.iter().any(|g| g.name == gpu.name && g.memory_mb == gpu.memory_mb) {
                 out.push(gpu);
             }
         }
@@ -328,7 +346,7 @@ mod tests {
     }
 
     fn gpu(name: &str, mb: u64) -> Gpu {
-        Gpu { name: name.into(), memory_mb: mb }
+        Gpu { name: name.into(), adapter: 0, memory_mb: mb }
     }
 
     #[test]
@@ -346,10 +364,12 @@ mod tests {
         assert!(availability_with(Quality::Standard, &[], false).ready());
         assert!(availability_with(Quality::Standard, &laptop, false).ready());
         let a = availability_with(Quality::High, &laptop, true);
-        assert!(matches!(a, Availability::NeedsGpu(_)) && a.note().contains("4 GB") && a.note().contains("Intel(R) UHD Graphics"), "{a:?}");
-        assert!(availability_with(Quality::Detailed, &[], true).note().contains("6 GB"));
-        // A 4 GB card (it reports a little less) runs High, not Detailed.
-        let card = [gpu("Intel(R) UHD Graphics", 128), gpu("NVIDIA GeForce RTX 2050", 3962)];
+        assert!(matches!(a, Availability::NeedsGpu(_)) && a.note().contains("2 GB") && a.note().contains("Intel(R) UHD Graphics"), "{a:?}");
+        assert!(availability_with(Quality::Detailed, &[], true).note().contains("4 GB"));
+        // A 2 GB card (it reports a little less) runs High, not Detailed; a 4 GB one both.
+        let four = [gpu("Intel(R) UHD Graphics", 128), gpu("NVIDIA GeForce RTX 2050", 3965)];
+        assert!(availability_with(Quality::High, &four, true).ready() && availability_with(Quality::Detailed, &four, true).ready());
+        let card = [gpu("Intel(R) UHD Graphics", 128), gpu("NVIDIA GeForce GTX 1050", 1985)];
         assert!(availability_with(Quality::High, &card, true).ready());
         assert!(matches!(availability_with(Quality::Detailed, &card, true), Availability::NeedsGpu(_)));
         // Good hardware without the model: a different note.

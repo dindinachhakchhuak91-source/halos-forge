@@ -1,7 +1,7 @@
 # Tests Halos Forge and builds setup.exe from the code in this repository, nothing else.
 #
 # To make a release: raise the version in Cargo.toml and installer/Setup.cs, commit, then push a tag with the
-# same number (v0.1.4). That prepares a draft release, for the owner to look at and publish.
+# same number (v0.1.5). That prepares a draft release, for the owner to look at and publish.
 name: Build
 
 on:

@@ -12,6 +12,7 @@ halos-agent = { path = "../halos-agent" }
 halos-audio = { path = "../halos-audio", features = ["output"] }
 halos-export = { path = "../halos-export" }
 halos-effects = { path = "../halos-effects" }
+halos-normals = { path = "../halos-normals" }
 halos-render = { path = "../halos-render" }
 serde = { version = "1", features = ["derive"] }
 # In order: the settings of AI apps are written back as they were (src/connect.rs).

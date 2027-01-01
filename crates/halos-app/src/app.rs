@@ -47,6 +47,20 @@ impl Workspace {
     ];
 }
 
+/// See [`Editor::make_light_map`].
+pub struct LightJob {
+    pub clip: Id,
+    pub work: halos_audio::measure::Work,
+    done: std::sync::mpsc::Receiver<Result<halos_agent::sound_tools::After, String>>,
+}
+
+impl Drop for LightJob {
+    fn drop(&mut self) {
+        // The engine is a program of its own: it mustn't go on for nobody.
+        self.work.stop();
+    }
+}
+
 /// Everything the panels read and change.
 pub struct Editor {
     pub project: Project,
@@ -57,6 +71,8 @@ pub struct Editor {
     pub brush_draft: Option<crate::panels::brush_editor::Draft>,
     /// A save running in the background.
     pub saving: Option<crate::project_file::SaveJob>,
+    /// An AI map for Advance Lighting being made in the background.
+    pub light_job: Option<LightJob>,
     /// Set when a project was opened: the Media panel restores its saved folder view.
     pub restore_media_view: bool,
     /// Set by the Timeline's graph button: bring the Graph tab to the front.
@@ -171,6 +187,7 @@ impl Editor {
             brushes: halos_core::BrushLibrary::default(),
             brush_draft: None,
             saving: None,
+            light_job: None,
             restore_media_view: false,
             show_graph: false,
             picture_rect: None,
@@ -562,6 +579,58 @@ impl Editor {
         // Changes made while saving mark it unsaved again.
         self.dirty = false;
         self.status = "Saving…".into();
+    }
+
+    /// Has an AI model make the normal map of a clip, beside the app, which goes on as
+    /// always. The same work as the AI tool `make_light_map`; the button it was asked with
+    /// says what it downloads.
+    pub fn make_light_map(&mut self, ctx: &egui::Context, clip: Id, q: halos_effects::light::Quality) {
+        if self.light_job.is_some() {
+            return;
+        }
+        let args = serde_json::json!({ "clip": clip, "quality": q.name(), "download": true });
+        let slow = match halos_agent::light_tools::begin(&mut crate::agent::Live { ed: self, ctx }, &args) {
+            Ok(halos_agent::sound_tools::Answer::Later(s)) => s,
+            Ok(_) => return,
+            Err(e) => {
+                self.status = e;
+                return;
+            }
+        };
+        let work = halos_audio::measure::Work::default();
+        let (tx, done) = std::sync::mpsc::channel();
+        let (w, c) = (work.clone(), ctx.clone());
+        let started = std::thread::Builder::new().name("halos-light-map".into()).spawn(move || {
+            let _ = tx.send((slow.run)(&w));
+            c.request_repaint();
+        });
+        match started {
+            Ok(_) => {
+                self.status = "Making the light map…".into();
+                self.light_job = Some(LightJob { clip, work, done });
+            }
+            Err(e) => self.status = e.to_string(),
+        }
+    }
+
+    /// Call every frame: gives a clip its light map once it is made.
+    pub fn poll_light_map(&mut self, ctx: &egui::Context) {
+        let Some(job) = &self.light_job else { return };
+        let r = match job.done.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                // Often enough for the bar to move.
+                ctx.request_repaint_after(std::time::Duration::from_millis(400));
+                return;
+            }
+            Err(_) => Err("It stopped unexpectedly".into()),
+        };
+        self.light_job = None;
+        self.status = match r.and_then(|after| after(&mut crate::agent::Live { ed: self, ctx })) {
+            Ok(_) => "Light map made".into(),
+            Err(e) if e == "Stopped" => "Light map canceled".into(),
+            Err(e) => format!("No light map: {e}"),
+        };
     }
 
     /// Call every frame: shows save progress and finishes a save that's done.
@@ -1503,6 +1572,7 @@ impl eframe::App for HalosApp {
         crate::export::step(&ctx, frame, &mut self.ed);
 
         self.ed.poll_save(&ctx);
+        self.ed.poll_light_map(&ctx);
         self.autosave.tick(&ctx, self.ed.dirty || self.ed.saving.is_some(), &self.ed.project, self.ed.project_path.as_ref());
         self.close_prompt(&ctx);
         self.advance_playback(&ctx);

@@ -152,6 +152,14 @@ fn main() {
         }
         return;
     }
+    // Or to make one normal map for Advance Lighting, which a graphics driver may not survive.
+    let mut args = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned());
+    if args.next().is_some_and(|a| a == halos_normals::MAKE) {
+        if let Some(job) = args.next() {
+            halos_normals::answer(&job);
+        }
+        return;
+    }
     let mut server = Server { session: Session::default(), live: None };
     // A project to work on headless can be given: halos-mcp path/to/Project.hls
     if let Some(p) = std::env::args().nth(1)

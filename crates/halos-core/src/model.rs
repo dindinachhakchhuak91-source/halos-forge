@@ -1280,12 +1280,40 @@ impl Project {
 /// 1080-line frame; angle 135 = down-right).
 pub const DROP_SHADOW: &str = "drop_shadow";
 
-/// The picture or video an Advance Lighting effect uses as its normal map. The effect
-/// keeps the media's id as its text; nothing (the surface then comes from the picture
-/// itself) when it names none, or one that is gone or is only sound.
-pub fn light_map(project: &Project, text: &str) -> Option<Id> {
-    let id = Id(Uuid::parse_str(text.trim()).ok()?);
-    project.media(id).filter(|m| m.kind != MediaKind::Audio).map(|m| m.id)
+/// The normal map an Advance Lighting effect uses, kept as the effect's text: the id of a
+/// picture or video of the project, and for a map Halos made also which quality it is and
+/// where in the clip's source it begins.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LightMap {
+    pub media: Id,
+    /// The quality (1 High, 2 Detailed) it was made for; none for one the user picked.
+    pub made: Option<u8>,
+    /// Seconds into the clip's source where the map's first frame belongs.
+    pub start: f64,
+}
+
+impl LightMap {
+    pub fn text(&self) -> String {
+        match self.made {
+            Some(q) => format!("{} {q} {}", self.media.0, self.start),
+            None => self.media.0.to_string(),
+        }
+    }
+
+    /// Is it used when the effect's quality is `quality`? One the user picked always is.
+    pub fn suits(&self, quality: f32) -> bool {
+        self.made.is_none_or(|q| q as f32 == quality.round())
+    }
+}
+
+/// Reads an Advance Lighting effect's text. Nothing (the surface then comes from the
+/// picture itself) when it names no media, or one that is gone or is only sound.
+pub fn light_map(project: &Project, text: &str) -> Option<LightMap> {
+    let mut parts = text.split_whitespace();
+    let id = Id(Uuid::parse_str(parts.next()?).ok()?);
+    let made = parts.next().and_then(|q| q.parse().ok());
+    let start = parts.next().and_then(|s| s.parse().ok()).filter(|s: &f64| s.is_finite()).unwrap_or(0.0);
+    project.media(id).filter(|m| m.kind != MediaKind::Audio).map(|m| LightMap { media: m.id, made, start })
 }
 
 impl Clip {

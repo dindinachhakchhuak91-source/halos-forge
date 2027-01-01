@@ -466,22 +466,25 @@ pub fn properties(ui: &mut egui::Ui, ed: &mut Editor) {
     });
 }
 
-/// Advance Lighting's Quality list and normal map. A quality this computer can't run is
-/// grayed out, with a note saying what it needs.
-fn light_controls(ui: &mut egui::Ui, ed: &Editor, fx: &mut halos_core::Effect, rel: i64) {
-    use halos_effects::light::{self, Quality};
+/// Advance Lighting's Quality list, its AI map and its normal map. A quality this computer
+/// can't run is grayed out, with a note saying what it needs. True when a map of the clip
+/// is wanted.
+fn light_controls(ui: &mut egui::Ui, ed: &mut Editor, clip: &Clip, fx: &mut halos_core::Effect, rel: i64) -> Option<halos_effects::light::Quality> {
+    use halos_effects::light::{self, Availability, Quality};
+    let small = |t: String| RichText::new(t).size(11.0).color(theme::TEXT_DIM);
     let asked = Quality::from_value(fx.params.first().map_or(0.0, |p| p.at(rel as f32)));
     let mut pick = asked;
     row(ui, "Quality", |ui| {
         egui::ComboBox::from_id_salt(("fx_light_quality", fx.id)).selected_text(asked.name()).show_ui(ui, |ui| {
             for q in Quality::ALL {
                 let a = light::availability(q);
-                let r = ui.add_enabled(a.ready(), egui::Button::selectable(pick == q, q.name()));
+                // One that only has to be downloaded can be picked; the button below gets it.
+                let r = ui.add_enabled(!matches!(a, Availability::NeedsGpu(_)), egui::Button::selectable(pick == q, q.name()));
                 if r.clicked() {
                     pick = q;
                 }
                 if !a.ready() {
-                    r.on_disabled_hover_text(a.note());
+                    r.on_hover_text(a.note()).on_disabled_hover_text(a.note());
                 }
             }
         });
@@ -491,29 +494,65 @@ fn light_controls(ui: &mut egui::Ui, ed: &Editor, fx: &mut halos_core::Effect, r
     {
         p.set_at(rel, pick as usize as f32);
     }
-    if light::usable(pick) != pick {
-        // Set on another computer: it still draws here, as Standard.
-        ui.label(RichText::new(format!("Shown as Standard here. {}", light::availability(pick).note())).size(11.0).color(theme::TEXT_DIM));
-    } else {
+    let mut want = None;
+    let a = light::availability(pick);
+    let mapped = halos_core::light_map(&ed.project, &fx.text).is_some_and(|m| m.suits(pick as usize as f32));
+    if pick == Quality::Standard {
         // What the grayed-out ones need, in short; the whole note shows on hover.
-        for (q, a) in Quality::ALL.map(|q| (q, light::availability(q))).iter().filter(|(_, a)| !a.ready()) {
-            ui.label(RichText::new(q.short_note(a)).size(11.0).color(theme::TEXT_DIM)).on_hover_text(a.note());
+        for (q, a) in Quality::ALL.map(|q| (q, light::availability(q))).iter().filter(|(_, a)| matches!(a, Availability::NeedsGpu(_))) {
+            ui.label(small(q.short_note(a))).on_hover_text(a.note());
+        }
+    } else if let Some(job) = ed.light_job.as_ref().filter(|j| j.clip == clip.id) {
+        let done = job.work.progress.get() as f32;
+        row(ui, "", |ui| {
+            ui.add(egui::ProgressBar::new(done).desired_width(120.0).desired_height(6.0));
+            if ui.small_button("Cancel").clicked() {
+                job.work.stop();
+            }
+        });
+        ui.label(small(format!("Making the map… {:.0}%", done * 100.0)));
+    } else {
+        let whole = mapped && {
+            let ctx = ui.ctx().clone();
+            halos_agent::light_tools::has_map(&crate::agent::Live { ed, ctx: &ctx }, clip, &fx.text, pick)
+        };
+        if let Availability::NeedsGpu(n) = &a {
+            // Made on another computer: a map that came along still works.
+            if !mapped {
+                ui.label(small(format!("Shown as Standard here. {n}")));
+            }
+        } else if !matches!(clip.source, ClipSource::Media(_)) {
+            ui.label(small("Only pictures and videos have AI maps. Shown as Standard.".into()));
+        } else if !whole {
+            let mb = halos_normals::to_download(pick) / 1_000_000;
+            row(ui, "", |ui| {
+                let busy = ed.light_job.is_some();
+                let name = if mb > 0 { format!("Get and Make Map, {mb} MB") } else if mapped { "Make Map Again".into() } else { "Make Map".into() };
+                let r = ui.add_enabled(!busy, egui::Button::new(name)).on_disabled_hover_text("Another map is being made");
+                let r = if mb > 0 { r.on_hover_text("Downloads the AI model once, from huggingface.co and nuget.org. It then works without the internet") } else { r };
+                if r.clicked() {
+                    want = Some(pick);
+                }
+            });
+            ui.label(small(if mapped { "The clip is longer than its map.".into() } else { "Shown as Standard until the map is made.".into() }));
         }
     }
     row(ui, "Normal map", |ui| {
-        let now = halos_core::light_map(&ed.project, &fx.text);
+        let now = halos_core::light_map(&ed.project, &fx.text).filter(|m| m.suits(pick as usize as f32)).map(|m| m.media);
         let name = now.and_then(|id| ed.project.media(id)).map_or("From the picture".to_string(), |m| m.name.clone());
-        egui::ComboBox::from_id_salt(("fx_light_map", fx.id)).selected_text(name).width(150.0).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt(("fx_light_map", fx.id)).selected_text(name).width(150.0).truncate().show_ui(ui, |ui| {
             if ui.selectable_label(now.is_none(), "From the picture").clicked() {
                 fx.text.clear();
             }
             for m in ed.project.media.iter().filter(|m| m.kind != halos_core::MediaKind::Audio) {
-                if ui.selectable_label(now == Some(m.id), &m.name).clicked() {
+                // The one in use stays as it is: it may know where in the clip it begins.
+                if ui.selectable_label(now == Some(m.id), &m.name).clicked() && now != Some(m.id) {
                     fx.text = m.id.0.to_string();
                 }
             }
         });
     });
+    want
 }
 
 pub fn clip_effects(ui: &mut egui::Ui, ed: &mut Editor) {
@@ -534,6 +573,7 @@ pub fn clip_effects(ui: &mut egui::Ui, ed: &mut Editor) {
     }
     let mut c = clip.clone();
     let mut remove = None;
+    let mut map = None;
     ui.add_enabled_ui(!locked, |ui| {
         for (i, fx) in c.effects.iter_mut().enumerate() {
             let spec = catalog::effect(&fx.kind);
@@ -562,7 +602,7 @@ pub fn clip_effects(ui: &mut egui::Ui, ed: &mut Editor) {
                 }
                 let lighting = fx.kind == halos_effects::light::ID;
                 if lighting {
-                    light_controls(ui, ed, fx, rel);
+                    map = light_controls(ui, ed, &clip, fx, rel).or(map);
                 }
                 for pi in 0..fx.params.len() {
                     // Advance Lighting draws its own Quality list, with what each needs.
@@ -636,5 +676,8 @@ pub fn clip_effects(ui: &mut egui::Ui, ed: &mut Editor) {
     }
     if c != clip {
         replace(ed, c, "clip_fx");
+    }
+    if let Some(q) = map {
+        ed.make_light_map(ui.ctx(), id, q);
     }
 }

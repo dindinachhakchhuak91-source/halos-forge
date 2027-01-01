@@ -12,6 +12,7 @@ ab_glyph = "0.2"
 halos-core = { path = "../halos-core" }
 halos-media = { path = "../halos-media" }
 halos-effects = { path = "../halos-effects" }
+halos-normals = { path = "../halos-normals" }
 halos-audio = { path = "../halos-audio" }
 halos-export = { path = "../halos-export" }
 serde = { version = "1", features = ["derive"] }

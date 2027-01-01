@@ -378,7 +378,7 @@ impl Job<'_> {
         for s in steps(c, rel) {
             // Advance Lighting with a normal map of its own: the map is drawn as the clip is.
             if s.id == halos_effects::light::ID
-                && let Some(map) = self.light_map(c, &s.text, rel)
+                && let Some(map) = self.light_map(c, &s.text, s.v[halos_effects::light::p::QUALITY], rel)
             {
                 pic = self.run(|fx, e| fx.light(e, &pic, Some(&map), &s.v, &cx));
                 continue;
@@ -390,10 +390,12 @@ impl Job<'_> {
 
     /// The normal map an Advance Lighting effect names (a picture or video of the
     /// project), placed, timed and masked like the clip itself.
-    fn light_map(&mut self, c: &Clip, text: &str, rel: f32) -> Option<Pic> {
-        let media = halos_core::light_map(&self.ed.project, text)?;
+    fn light_map(&mut self, c: &Clip, text: &str, quality: f32, rel: f32) -> Option<Pic> {
+        let map = halos_core::light_map(&self.ed.project, text).filter(|m| m.suits(quality))?;
+        // A map Halos made begins where the clip did. Outside it, its first or last frame stays.
+        let source_in = c.source_in - self.ed.seq().rate.seconds_to_frames(map.start);
         // An id of its own, so its frames don't take the place of the clip's.
-        let twin = Clip { id: c.id.variant(0x4c49_4748), source: ClipSource::Media(media), effects: Vec::new(), ..c.clone() };
+        let twin = Clip { id: c.id.variant(0x4c49_4748), source: ClipSource::Media(map.media), source_in, effects: Vec::new(), ..c.clone() };
         Some(self.draw(&twin, View { rel, alpha: Some(1.0), shadow: false, source_offset: 0 }).1)
     }
 
@@ -715,7 +717,92 @@ mod tests {
         assert!(text.contains("Advance Lighting") && text.contains("Quality") && text.contains("Normal map") && text.contains("normals.png"), "{text}");
         for q in [light::Quality::High, light::Quality::Detailed] {
             let a = light::availability(q);
-            assert!(a.ready() || text.contains(&q.short_note(&a)), "a note for {q:?}: {text}");
+            assert!(!matches!(a, light::Availability::NeedsGpu(_)) || text.contains(&q.short_note(&a)), "a note for {q:?}: {text}");
+        }
+    }
+
+    #[test]
+    fn a_made_map_begins_where_the_clip_did_and_only_serves_its_quality() {
+        use halos_effects::light::{self, p};
+        if !halos_media::ffmpeg::available() {
+            return;
+        }
+        let Some(mut r) = rig() else { return };
+        let style = ShapeStyle { stroke: false, fill_color: [200, 200, 200, 255], ..ShapeStyle::new(ShapeKind::Rectangle, 800.0, 800.0) };
+        let mut c = Clip::new("wall", ClipSource::Shape { kind: ShapeKind::Rectangle, style }, 0, 60);
+        let fps = r.ed.seq().rate.as_f64();
+        // The clip uses its source from 1 s on, and so does the map: its first second faces
+        // the light at the left, its second one looks away.
+        c.source_in = r.ed.seq().rate.seconds_to_frames(1.0);
+        let id = r.add(0, c);
+        let file = std::env::temp_dir().join(format!("halos-made-map-{}.mp4", std::process::id()));
+        let side = |c: &str| format!("color=c={c}:s=64x64:r={fps}:d=1");
+        let made = halos_media::ffmpeg::command("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", &side("0x148096"), "-f", "lavfi", "-i", &side("0xEB8096"), "-filter_complex", "concat=n=2", "-c:v", "libx264", "-crf", "10"]).arg(&file).status();
+        assert!(made.is_ok_and(|s| s.success()));
+        let mut m = MediaItem::new("map", file.to_string_lossy(), halos_core::MediaKind::Video, "");
+        (m.width, m.height, m.duration_secs, m.fps, m.probed) = (64, 64, Some(2.0), fps, true);
+        let mut v = halos_effects::catalog::effect(light::ID).unwrap().defaults();
+        (v[p::QUALITY], v[p::X], v[p::Y], v[p::HEIGHT], v[p::AMBIENT]) = (1.0, 0.0, 50.0, 30.0, 10.0);
+        let text = halos_core::LightMap { media: m.id, made: Some(1), start: 1.0 }.text();
+        r.ed.project.media.push(m);
+        r.change(id, |c| {
+            c.effects.push(effect(light::ID, &v));
+            c.effects[0].text = text;
+        });
+        let look = |r: &mut Rig, at: Frame| {
+            let mut last = 0;
+            // Until the map is decoded.
+            for _ in 0..40 {
+                last = r.shot(at, "made_map")(300, 135)[0];
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            last
+        };
+        let (early, late) = (look(&mut r, 5), look(&mut r, 5 + fps as Frame));
+        assert!(early > late + 40, "the map's own first second comes first: {early} {late}");
+        // For another quality it isn't the map: the surface is the picture's again, the same
+        // all along.
+        r.change(id, |c| c.effects[0].params[p::QUALITY] = halos_core::Param::new(0.0));
+        let (a, b) = (look(&mut r, 5), look(&mut r, 5 + fps as Frame));
+        std::fs::remove_file(&file).ok();
+        assert!((a - b).abs() < 6, "{a} {b}");
+    }
+
+    /// Lights a picture of yours with a map the engine made, to look at:
+    /// HALOS_TEST_PIC, HALOS_TEST_MAP (see halos-normals' example) and HALOS_TEST_PNG (a folder).
+    #[test]
+    #[ignore]
+    fn a_picture_with_its_ai_map_to_look_at() {
+        use halos_effects::light::{self, p};
+        let var = |n: &str| std::env::var(n).unwrap_or_else(|_| panic!("set {n}"));
+        let mut r = rig().expect("a graphics chip");
+        let (w, h) = image::image_dimensions(var("HALOS_TEST_PIC")).unwrap();
+        let ids = ["HALOS_TEST_PIC", "HALOS_TEST_MAP"].map(|n| {
+            let mut m = MediaItem::new(n, var(n), halos_core::MediaKind::Image, "");
+            (m.width, m.height, m.probed) = (w, h, true);
+            let id = m.id;
+            r.ed.project.media.push(m);
+            id
+        });
+        let id = r.add(0, Clip::new("pic", ClipSource::Media(ids[0]), 0, 60));
+        let mut v = halos_effects::catalog::effect(light::ID).unwrap().defaults();
+        (v[p::QUALITY], v[p::HEIGHT], v[p::INTENSITY], v[p::AMBIENT]) = (1.0, 35.0, 170.0, 12.0);
+        for (name, map, x) in [("pic_plain", None, 0.0), ("pic_standard", Some(false), 0.0), ("pic_map_left", Some(true), 0.0), ("pic_map_right", Some(true), 100.0)] {
+            r.change(id, |c| {
+                c.effects.clear();
+                if let Some(mapped) = map {
+                    v[p::X] = x;
+                    let mut e = effect(light::ID, &v);
+                    if mapped {
+                        e.text = halos_core::LightMap { media: ids[1], made: Some(1), start: 0.0 }.text();
+                    }
+                    c.effects.push(e);
+                }
+            });
+            for _ in 0..30 {
+                let _ = r.shot(5, name);
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
         }
     }
 

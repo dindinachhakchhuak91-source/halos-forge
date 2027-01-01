@@ -18,7 +18,7 @@ done most recently and why, what is unfinished, and what the owner expects.
 - **GitHub builds the installer** (`.github/workflows/build.yml`): on every push to `master` it runs
   the tests, builds `setup.exe`, and installs and uninstalls it (`installer/check.ps1`). To release,
   raise the version in `Cargo.toml` and `installer/Setup.cs` (the build stops if they differ) and
-  push a tag with that number (`v0.1.4`): it prepares a **draft** release, which the owner
+  push a tag with that number (`v0.1.5`): it prepares a **draft** release, which the owner
   publishes. `setup.exe` is not code-signed yet, but works when it is. The plan is SignPath Foundation (free, but asks for a project with some reputation).
 - **All tests pass**: `cargo test --workspace` (see §2 for counts).
 
@@ -165,7 +165,7 @@ From `AGENTS.md`: a feature isn't finished until an AI can use it.
 4. If it changes what an AI should know up front, update `INSTRUCTIONS` in `tools.rs` and
    the table in `AI.md`.
 
-There are **139 tools** today (list in `AI.md`).
+There are **140 tools** today (list in `AI.md`).
 
 ---
 
@@ -587,17 +587,35 @@ after the Relight feature of the EzFrames After Effects plug-in.
 - **Normal map**: the effect's text is the id of a project picture or video
   (`halos_core::light_map`). The compositor draws it with a twin of the clip (`Job::light_map`),
   so it is placed, timed and masked like the clip. Inspector: the Normal map list.
-- **High and Detailed** are meant for maps made by an AI model. They are grayed out in the
-  Inspector's Quality list with a note when the computer has no graphics card with 4 / 6 GB of
-  its own memory, or when the model isn't installed. **The engine that makes those maps is not
-  built** (`light::ENGINE` is false), so today they are unavailable everywhere and an effect set
-  to them is drawn as Standard. Next step: pick the model (EzFrames uses MoGe-2, MIT, for its
-  standard one), run it as its own process, save the map as a video beside the project and set
-  it as the effect's map. Ask the owner before any model download.
+- **High and Detailed** use a normal map made by an AI model, **Metric3D v2** (small / large, half
+  precision, ONNX). Crate `halos-normals`:
+  - `install.rs` downloads the model (76 / 825 MB, huggingface.co/onnx-community) and what runs it
+    (ONNX Runtime 1.24.4 and DirectML 1.15.4, 15 MB: only the two DLLs are taken out of their NuGet
+    packages, by byte range) to `%LOCALAPPDATA%/Halos/Lighting`. Every file is pinned by SHA-256.
+    Only when the user says so: the Inspector's button names the size, the AI tool needs
+    `download:true`.
+  - `make.rs` starts Halos once more with `--make-normals <job>` (both `halos` and `halos-mcp`
+    answer it), so a driver that gives up or a full card never takes the editor along. Keep it at
+    **normal priority**: below normal it was several times slower the one time it was tried. Maps are kept in `Lighting/Maps`, named
+    after the source, part and quality; a video's map is only as long as the clip's part of it and
+    has at most 30 pictures a second. What stands still is calmed between frames (`Steady`).
+  - `run.rs` runs the model. Sizes are multiples of 28. Pictures 1064 px on the long side; videos
+    560 (High) and 644 (Detailed).
+  - Measured on an RTX 2050 (4 GB): 0.7 GB and 0.4 s per video frame for High, 2.7 GB and
+    2.7 s (at 784 px; 644 is used and not timed yet) for Detailed; hence 2 / 4 GB of its own memory in `Quality::needs_gb`. On Intel UHD the
+    driver resets (device removed), so chips without their own memory must stay excluded, and the
+    engine always picks `light::best_gpu()`.
+  - The effect's text is then `<media id> <quality> <start seconds>` (`halos_core::LightMap`): the map
+    is used only while the effect has that quality, and begins where the clip did in its source, so
+    splitting and trimming keep it right. `light_tools::has_map` says when a clip outgrew its map.
+  - Licences: MoGe-2 (what EzFrames uses) turned non-commercial, so it was ruled out. Metric3D's code is
+    BSD-2 and the ONNX files are marked CC0, but its authors ask commercial users to get in touch:
+    **clear that up before any commercial use.** The model isn't in the installer; each user downloads it.
 - **AI**: `set_light` (see AI.md). Tests: `light::tests`, the render crate's
   `advance_lighting_matches_the_reference_and_follows_the_light`, the compositor's
   `advance_lighting_lights_a_clip_from_the_picture_or_a_normal_map` (also draws the Inspector),
-  and `an_agent_can_light_a_clip_and_learns_what_this_computer_runs`.
+  `an_agent_can_light_a_clip_and_learns_what_this_computer_runs`, `light_tools::tests` and
+  `halos-normals`' own. With the model there, by hand: `cargo run -p halos-normals --example map`.
 - Not done: dragging the light on the picture (it is set with Light X / Light Y), more than one
   light per effect (add the effect again for another).
 

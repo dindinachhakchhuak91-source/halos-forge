@@ -18,6 +18,7 @@ pub mod project_file;
 pub mod canvas_tools;
 pub mod character_tools;
 pub mod image_tools;
+pub mod light_tools;
 pub mod photo_tools;
 pub mod session;
 pub mod sound_tools;
