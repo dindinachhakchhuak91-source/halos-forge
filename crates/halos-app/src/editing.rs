@@ -127,6 +127,22 @@ impl Editor {
         }
     }
 
+    /// Does this clip show a video (so that Smooth Slow-Mo can do something)?
+    pub fn is_video(&self, c: &halos_core::Clip) -> bool {
+        let of_video = matches!(c.source, halos_core::ClipSource::Media(m) if self.project.media(m).is_some_and(|m| m.kind == halos_core::MediaKind::Video));
+        of_video && self.seq().find_clip(c.id).is_some_and(|(t, _)| t.kind == halos_core::TrackKind::Video)
+    }
+
+    /// Smooth slow motion for a clip: how, or off.
+    pub fn set_smooth(&mut self, clip: Id, how: Option<halos_core::Smooth>) {
+        let Some((_, c)) = self.seq().find_clip(clip) else { return };
+        let mut c = c.clone();
+        c.set_smooth(how);
+        if self.edit(Edit::ReplaceClip { clip: c }) {
+            self.status = if how.is_some() { "Smooth slow motion on".into() } else { "Smooth slow motion off".into() };
+        }
+    }
+
     pub fn set_enabled(&mut self, on: bool) {
         let edits: Vec<Edit> = self.selection.iter().filter_map(|id| self.seq().find_clip(*id)).map(|(_, c)| Edit::ReplaceClip { clip: halos_core::Clip { disabled: !on, ..c.clone() } }).collect();
         if self.edit(Edit::Batch(edits)) {
@@ -176,9 +192,25 @@ impl Editor {
     /// Puts a transition with default settings on one edge of a clip.
     pub fn put_transition(&mut self, clip: Id, at_start: bool, kind: &str) {
         let Some(spec) = halos_effects::catalog::transition(kind) else { return };
-        let tr = Transition { kind: spec.id.into(), duration: transition_length(self.seq()), params: spec.defaults() };
+        let tr = Transition { kind: spec.id.into(), duration: transition_length(self.seq()), params: spec.defaults(), pace: Default::default() };
         self.change_transition(clip, at_start, Some(tr), None);
         self.status = format!("Added {}", spec.name);
+        self.pick_transition(clip, at_start);
+    }
+
+    /// Picks a transition, for the Inspector and Delete, instead of any clips.
+    pub fn pick_transition(&mut self, clip: Id, at_start: bool) {
+        self.selection.clear();
+        self.selected_mask = None;
+        self.selected_transition = Some((clip, at_start));
+    }
+
+    /// The transition picked on the timeline, if it is still there.
+    pub fn picked_transition(&self) -> Option<(Id, bool)> {
+        let (clip, at_start) = self.selected_transition.filter(|_| self.selection.is_empty())?;
+        let (track, _) = self.seq().find_clip(clip)?;
+        ops::transition_of(track, clip, at_start)?;
+        Some((clip, at_start))
     }
 
     pub fn change_transition(&mut self, clip: Id, at_start: bool, tr: Option<Transition>, merge: Option<u64>) {

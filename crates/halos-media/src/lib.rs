@@ -7,6 +7,7 @@ pub mod motion;
 pub mod packed;
 pub mod probe;
 pub mod save;
+pub mod smooth;
 
 pub use decode::{Decoder, PreviewStream, RgbaFrame, SharedCache};
 pub use probe::{Probe, probe};

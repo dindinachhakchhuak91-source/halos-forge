@@ -12,15 +12,15 @@ use sha2::{Digest, Sha256};
 pub type Progress<'a> = &'a dyn Fn(f64) -> Result<(), String>;
 
 /// A file to download once. What arrives must be exactly the file that was tested.
-struct Part {
-    file: &'static str,
-    url: &'static str,
+pub struct Part {
+    pub file: &'static str,
+    pub url: &'static str,
     /// For a library: which bytes of its package it is (packed), so that the other 190 MB
     /// don't have to be fetched.
-    range: Option<(u64, u64)>,
+    pub range: Option<(u64, u64)>,
     /// Bytes to download.
-    size: u64,
-    sha256: &'static str,
+    pub size: u64,
+    pub sha256: &'static str,
 }
 
 const DIRECTML: Part = Part {
@@ -30,7 +30,8 @@ const DIRECTML: Part = Part {
     size: 9_332_741,
     sha256: "9c9e6d822561c6c41b90e6994b3e8857cf1d66dbfb1e0c4c799c7c89b4e92da1",
 };
-const RUNTIME: Part = Part {
+/// What runs the models. Enough by itself for those that run on the processor.
+pub const RUNTIME: Part = Part {
     file: light::LIBRARIES[1],
     url: "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/1.24.4/microsoft.ml.onnxruntime.directml.1.24.4.nupkg",
     range: Some((6_342_542, 12_381_652)),
@@ -73,12 +74,16 @@ pub fn to_download(q: Quality) -> u64 {
 
 /// Downloads what quality `q` still needs. A download that was stopped goes on where it was.
 pub fn install(q: Quality, at: Progress) -> Result<(), String> {
-    let dir = light::folder();
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let all = to_download(q).max(1) as f64;
+    fetch_all(&missing(q).into_iter().map(|p| (light::folder(), p)).collect::<Vec<_>>(), at)
+}
+
+/// Downloads files, each into its folder.
+pub fn fetch_all(files: &[(std::path::PathBuf, &Part)], at: Progress) -> Result<(), String> {
+    let all = files.iter().map(|(_, p)| p.size).sum::<u64>().max(1) as f64;
     let mut done = 0u64;
-    for p in missing(q) {
-        fetch(p, &dir, &|have| at((done + have.min(p.size)) as f64 / all))?;
+    for (dir, p) in files {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        fetch(p, dir, &|have| at((done + have.min(p.size)) as f64 / all))?;
         done += p.size;
     }
     Ok(())

@@ -106,7 +106,7 @@ fn shaders_match_the_reference_effects() {
     for spec in catalog::EFFECTS {
         // Not one-picture operations, or with their own test below.
         let skip = ["drop_shadow", "lut", "blur_fill", halos_effects::light::ID].contains(&spec.id);
-        if skip || spec.is_audio() || spec.stage == catalog::Stage::Transform || ["frame_blend", "optical_flow_blur", "blend_mode"].contains(&spec.id) {
+        if skip || spec.is_audio() || spec.stage == catalog::Stage::Transform || ["frame_blend", "optical_flow_blur", "blend_mode", "smooth_slowmo"].contains(&spec.id) {
             continue;
         }
         let v = values(spec.id, spec.defaults());

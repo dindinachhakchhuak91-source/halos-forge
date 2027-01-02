@@ -367,7 +367,7 @@ pub fn ffmpeg_args(out: &Path, s: &Settings, pictures: Option<&Pictures>, audio:
                 tempo.push_str(&format!("atempo={sp:.4},"));
             }
             let fx = if p.filter.is_empty() { String::new() } else { format!("{},", p.filter) };
-            graph.push(format!("[{}:a]aresample=48000,{fx}{},{tempo}adelay=delays={}:all=1[a{i}]", first_part + i, p.volume_filter(), p.delay_ms));
+            graph.push(format!("[{}:a]aresample=48000,{fx}{},{tempo}adelay=delays={}S:all=1[a{i}]", first_part + i, p.volume_filter(), (p.delay_ms * 48.0).round() as u64));
             ins.push_str(&format!("[a{i}]"));
         }
         let n = audio.len() + base.is_some() as usize;
@@ -462,7 +462,7 @@ mod tests {
     use super::*;
 
     fn part() -> AudioPart {
-        AudioPart { path: "a.wav".into(), source_secs: 0.0, secs: 2.0, delay_ms: 500, volume_db: -3.0, speed: 100.0, ..Default::default() }
+        AudioPart { path: "a.wav".into(), source_secs: 0.0, secs: 2.0, delay_ms: 500.0, volume_db: -3.0, speed: 100.0, ..Default::default() }
     }
 
     fn pics() -> Pictures {
@@ -506,7 +506,7 @@ mod tests {
         let x = args(&s, Some(&pics()), &[part(), part()]);
         assert!(x.contains("-pix_fmt bgra -s 1920x1080 -framerate 30/1 -i -"), "{x}");
         assert!(x.contains("[0:v]scale=1280:720:flags=lanczos,fps=60[vout]"), "{x}");
-        assert!(x.contains("adelay=delays=500:all=1[a0]") && x.contains("[a0][a1]amix=inputs=2:normalize=0:duration=longest"), "{x}");
+        assert!(x.contains("adelay=delays=24000S:all=1[a0]") && x.contains("[a0][a1]amix=inputs=2:normalize=0:duration=longest"), "{x}");
         assert!(x.contains("-b:a 192k") && x.contains("-shortest"), "{x}");
         // Sound off: no mixing at all.
         let x = args(&Settings { audio: false, ..Default::default() }, Some(&pics()), &[part()]);
@@ -534,7 +534,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let wav = dir.join("tone.wav");
         halos_audio::tone_wav(&wav, 1.0, 0.3);
-        let tone = AudioPart { path: wav.to_string_lossy().into_owned(), source_secs: 0.0, secs: 1.0, delay_ms: 0, volume_db: 0.0, speed: 100.0, ..Default::default() };
+        let tone = AudioPart { path: wav.to_string_lossy().into_owned(), source_secs: 0.0, secs: 1.0, delay_ms: 0.0, volume_db: 0.0, speed: 100.0, ..Default::default() };
         let p = Pictures { width: 64, height: 36, rate: FrameRate::FPS_30, pix_fmt: "bgra".into() };
         let frames = 6;
         for f in Format::ALL {

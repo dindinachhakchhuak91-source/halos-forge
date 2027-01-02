@@ -382,6 +382,28 @@ impl FitMode {
             FitMode::Original => "Original size",
         }
     }
+
+    /// The size (sequence pixels) a picture of `native` pixels is drawn at in the frame.
+    pub fn size(self, native: [u32; 2], seq: [u32; 2]) -> [f32; 2] {
+        let (sw, sh) = (seq[0].max(1) as f32, seq[1].max(1) as f32);
+        let [nw, nh] = native;
+        if nw == 0 || nh == 0 {
+            return [sw, sh];
+        }
+        let (nw, nh) = (nw as f32, nh as f32);
+        match self {
+            FitMode::Fit => {
+                let s = (sw / nw).min(sh / nh);
+                [nw * s, nh * s]
+            }
+            FitMode::Fill => {
+                let s = (sw / nw).max(sh / nh);
+                [nw * s, nh * s]
+            }
+            FitMode::Stretch => [sw, sh],
+            FitMode::Original => [nw, nh],
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -518,6 +540,45 @@ pub struct Transition {
     pub duration: Frame,
     #[serde(default)]
     pub params: Vec<f32>,
+    /// How its progress runs over its length.
+    #[serde(default)]
+    pub pace: Pace,
+}
+
+/// How a transition speeds up and slows down on its way.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pace {
+    /// The same speed throughout.
+    #[default]
+    Steady,
+    /// Slow at both ends, fast in the middle.
+    Smooth,
+    FastStart,
+    FastEnd,
+}
+
+impl Pace {
+    pub const ALL: [Pace; 4] = [Pace::Steady, Pace::Smooth, Pace::FastStart, Pace::FastEnd];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Pace::Steady => "Steady",
+            Pace::Smooth => "Smooth",
+            Pace::FastStart => "Fast start",
+            Pace::FastEnd => "Fast end",
+        }
+    }
+
+    /// How far a transition is when `t` (0..1) of its time has passed.
+    pub fn at(self, t: f32) -> f32 {
+        match self {
+            Pace::Steady => t,
+            Pace::Smooth => t * t * t * (t * (t * 6.0 - 15.0) + 10.0),
+            Pace::FastStart => 1.0 - (1.0 - t).powi(3),
+            Pace::FastEnd => t.powi(3),
+        }
+    }
 }
 
 /// Result of stabilization analysis: per source frame, how far to shift the picture
@@ -542,6 +603,10 @@ pub struct GainKey {
     pub db: f32,
 }
 
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
+}
+
 fn hundred() -> f32 {
     100.0
 }
@@ -557,6 +622,10 @@ pub struct Clip {
     pub duration: Frame,
     /// First frame of the source that is used (in sequence frames).
     pub source_in: Frame,
+    /// How far past `source_in` it begins, in parts of a source frame: where a cut in a
+    /// slowed clip falls between two frames.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub source_part: f32,
     /// Playback speed in percent.
     #[serde(default = "hundred")]
     pub speed: f32,
@@ -608,6 +677,7 @@ impl Clip {
             start,
             duration,
             source_in: 0,
+            source_part: 0.0,
             speed: 100.0,
             reverse: false,
             freeze: false,
@@ -650,22 +720,42 @@ impl Clip {
 
     /// The source frame (sequence-rate units, fractional) shown at timeline time `t`.
     pub fn source_time(&self, t: f64) -> f64 {
+        let from = self.source_in as f64 + self.source_part as f64;
         if self.freeze {
-            return self.source_in as f64;
+            return from;
         }
         let offset = t - self.start as f64;
         let sp = self.speed_factor();
         if self.reverse {
-            self.source_in as f64 + ((self.duration as f64 - 1.0 - offset).max(0.0)) * sp
+            from + ((self.duration as f64 - 1.0 - offset).max(0.0)) * sp
         } else {
-            self.source_in as f64 + offset * sp
+            from + offset * sp
         }
     }
 
-    /// Source-in for the part of this clip covering timeline `[a, b)`. May be negative if
-    /// the range reaches before the start of the source.
-    pub fn source_in_for(&self, a: Frame, b: Frame) -> Frame {
-        if self.reverse { self.source_in + self.source_frames(self.end() - b) } else { self.source_in + self.source_frames(a - self.start) }
+    /// Does this clip carry on exactly where `before`, which it touches, stops: the two halves
+    /// of a clip that was split?
+    pub fn continues(&self, before: &Clip) -> bool {
+        before.end() == self.start
+            && matches!((&before.source, &self.source), (ClipSource::Media(a), ClipSource::Media(b)) if a == b)
+            && (before.speed, before.reverse, before.freeze) == (self.speed, self.reverse, self.freeze)
+            && {
+                // (Reversed clips stop at their start: compared a frame earlier.)
+                let step = if self.freeze { 0.0 } else { self.speed_factor() * if self.reverse { -1.0 } else { 1.0 } };
+                (before.source_time(before.end() as f64 - 1.0) + step - self.source_time(self.start as f64)).abs() < 0.01
+            }
+    }
+
+    /// `source_in` and `source_part` for the part of this clip covering timeline `[a, b)`.
+    /// May be negative if the range reaches before the start of the source.
+    pub fn source_in_for(&self, a: Frame, b: Frame) -> (Frame, f32) {
+        let frames = if self.freeze { 0 } else if self.reverse { self.end() - b } else { a - self.start };
+        let at = self.source_in as f64 + self.source_part as f64 + frames as f64 * self.speed_factor();
+        // To the nearest 1/10000, so that whole frames stay whole. Edges are dragged in
+        // whole frames: a little before the start is the start.
+        let at = (at * 1e4).round() / 1e4;
+        let at = if (-0.5..0.0).contains(&at) { 0.0 } else { at };
+        (at.floor() as Frame, (at - at.floor()) as f32)
     }
 
     /// How far the clip's edges can be dragged out before its source (`len` frames; none
@@ -761,6 +851,9 @@ impl Clip {
         }
         for m in &mut self.masks {
             m.path.scale_keys(f);
+            if let Some(r) = &mut m.roto {
+                r.scale(f);
+            }
         }
         for k in &mut self.gain_keys {
             k.at = (k.at as f64 * f).round() as Frame;
@@ -834,11 +927,17 @@ impl Track {
         })
     }
 
+    /// The clip before `clip`, if they touch.
+    pub fn before(&self, clip: Id) -> Option<&Clip> {
+        let i = self.clips.iter().position(|c| c.id == clip)?;
+        self.clips[..i].last().filter(|p| p.end() == self.clips[i].start)
+    }
+
     /// What the track shows at `frame`: a clip, or a transition.
     pub fn shown_at(&self, frame: Frame) -> Option<Shown<'_>> {
         if let Some(s) = self.transitions().find(|s| (s.start..s.end).contains(&frame)) {
             let t = (frame - s.start + 1) as f32 / (s.end - s.start + 1) as f32;
-            return Some(Shown::Transition { from: s.from, to: s.to, transition: s.transition, t });
+            return Some(Shown::Transition { from: s.from, to: s.to, transition: s.transition, t: s.transition.pace.at(t) });
         }
         self.clip_at(frame).map(Shown::Clip)
     }
@@ -1115,6 +1214,9 @@ pub struct Project {
     /// How the Media panel was left, so the project opens the same way for anyone.
     #[serde(default)]
     pub view: ProjectView,
+    /// Media deleted since the project was opened, for undo (see [`crate::media_use`]).
+    #[serde(skip)]
+    pub deleted_media: Vec<MediaItem>,
 }
 
 /// The Media panel as it was when the project was saved.
@@ -1224,6 +1326,7 @@ impl Project {
             sequences: vec![Sequence::with_video_tracks("Sequence 01", FrameRate::FPS_30)],
             sound: Default::default(),
             view: ProjectView::default(),
+            deleted_media: vec![],
         }
     }
 
@@ -1233,21 +1336,6 @@ impl Project {
 
     pub fn media_mut(&mut self, id: Id) -> Option<&mut MediaItem> {
         self.media.iter_mut().find(|m| m.id == id)
-    }
-
-    /// Number of clips (in all sequences) that use a media item.
-    pub fn uses_of(&self, media: Id) -> usize {
-        self.sequences
-            .iter()
-            .flat_map(|s| &s.tracks)
-            .flat_map(|t| &t.clips)
-            .filter(|c| match &c.source {
-                ClipSource::Media(m) => *m == media,
-                // A shape filled with it.
-                ClipSource::Shape { style, .. } => style.fill_media == Some(media),
-                _ => false,
-            })
-            .count()
     }
 
     pub fn touch(&mut self, media: Id) {
@@ -1279,6 +1367,63 @@ impl Project {
 /// [Distance px, Angle °, Radius px, Intensity %, Red, Green, Blue] (sizes in px of a
 /// 1080-line frame; angle 135 = down-right).
 pub const DROP_SHADOW: &str = "drop_shadow";
+
+/// Id of the Smooth Slow-Mo effect: a clip slower than 100 % shows new pictures between its
+/// source frames instead of repeating them. Its one param is how: see [`Smooth`].
+pub const SMOOTH_SLOWMO: &str = "smooth_slowmo";
+
+/// How Smooth Slow-Mo makes the pictures between two source frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Smooth {
+    /// Follows how things move.
+    Motion,
+    /// Mixes both frames: lighter, but moving things look double.
+    Blend,
+}
+
+impl Smooth {
+    pub const ALL: [Smooth; 2] = [Smooth::Motion, Smooth::Blend];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Smooth::Motion => "Motion",
+            Smooth::Blend => "Blend",
+        }
+    }
+}
+
+impl Clip {
+    /// The Smooth Slow-Mo effect's setting, if it is there and on.
+    pub fn smooth(&self) -> Option<Smooth> {
+        let e = self.effects.iter().find(|e| e.enabled && e.kind == SMOOTH_SLOWMO)?;
+        Some(if e.params.first().is_some_and(|p| p.value >= 0.5) { Smooth::Blend } else { Smooth::Motion })
+    }
+
+    /// Adds, changes or removes the Smooth Slow-Mo effect.
+    pub fn set_smooth(&mut self, how: Option<Smooth>) {
+        let at = self.effects.iter().position(|e| e.kind == SMOOTH_SLOWMO);
+        let Some(how) = how else {
+            self.effects.retain(|e| e.kind != SMOOTH_SLOWMO);
+            return;
+        };
+        let params = vec![Param::new(how as u8 as f32)];
+        match at {
+            Some(i) => (self.effects[i].enabled, self.effects[i].params) = (true, params),
+            None => self.effects.push(Effect { id: Id::new(), kind: SMOOTH_SLOWMO.into(), enabled: true, params, text: String::new() }),
+        }
+    }
+
+    /// For a clip with Smooth Slow-Mo that plays slowly: what its picture is made from
+    /// `at` source time (see [`Clip::source_time`]): the rate of a video of `fps` frames a
+    /// second, the frame counted at it, and the part (0..1) of the way to the next.
+    /// Counted in the video's own frames, as it may have more (60) than the sequence.
+    pub fn between_frames(&self, at: f64, seq: FrameRate, fps: f64) -> Option<(Smooth, FrameRate, i64, f32)> {
+        let how = self.smooth().filter(|_| self.speed < 100.0 || (self.freeze && self.source_part > 0.0))?;
+        let own = FrameRate::of_video(fps).unwrap_or(seq);
+        let at = (at.max(0.0) * own.as_f64() / seq.as_f64() * 1e4).round() / 1e4;
+        Some((how, own, at.floor() as i64, (at - at.floor()) as f32))
+    }
+}
 
 /// The normal map an Advance Lighting effect uses, kept as the effect's text: the id of a
 /// picture or video of the project, and for a map Halos made also which quality it is and

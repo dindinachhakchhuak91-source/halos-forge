@@ -112,6 +112,8 @@ pub struct Editor {
     pub folder: String,
     /// Folder being renamed in the Media tab: (path, text typed so far).
     pub renaming: Option<(String, String)>,
+    /// What the Media tab asks about before deleting it.
+    pub deleting: Option<crate::panels::media::Deleting>,
     pub timeline: TimelineView,
     pub status: String,
     pub dirty: bool,
@@ -137,12 +139,17 @@ pub struct Editor {
     pub just_opened: bool,
     /// Tool used on the Sequence monitor's picture.
     pub canvas_tool: CanvasTool,
+    /// The Rotoscope tool.
+    pub roto: crate::panels::roto::State,
     /// Shape the shape tool draws (the last one picked).
     pub shape_kind: halos_core::ShapeKind,
     /// Mask being drawn with the pen: (clip, mask).
     pub pen: Option<(Id, Id)>,
     /// Mask picked on the picture: (clip, mask). The Inspector then shows only it.
     pub selected_mask: Option<(Id, Id)>,
+    /// Transition picked on the timeline: (clip, at its start). Only while no clip is
+    /// selected; see [`Editor::picked_transition`].
+    pub selected_transition: Option<(Id, bool)>,
     /// What a press on the picture is doing until release.
     pub canvas_drag: Option<crate::panels::canvas::CanvasDrag>,
     /// Text being typed with the text tool.
@@ -177,6 +184,8 @@ pub enum CanvasTool {
     Shape,
     /// Click to type text.
     Text,
+    /// Draw around somebody, who is then followed through the clip.
+    Roto,
 }
 
 impl Editor {
@@ -210,6 +219,7 @@ impl Editor {
             selection: Vec::new(),
             folder: String::new(),
             renaming: None,
+            deleting: None,
             timeline: TimelineView::default(),
             status: "Ready".into(),
             dirty: false,
@@ -224,8 +234,10 @@ impl Editor {
             fullscreen: false,
             just_opened: false,
             canvas_tool: CanvasTool::Select,
+            roto: Default::default(),
             shape_kind: halos_core::ShapeKind::Rectangle,
             pen: None,
+            selected_transition: None,
             selected_mask: None,
             canvas_drag: None,
             text_draft: None,
@@ -323,12 +335,14 @@ impl Editor {
 
     pub fn undo(&mut self) {
         let ok = self.history.undo(&mut self.project.sequences[self.seq_index]);
+        self.project.restore_used_media();
         self.status = if ok { "Undo".into() } else { "Nothing to undo".into() };
         self.fix_selection();
     }
 
     pub fn redo(&mut self) {
         let ok = self.history.redo(&mut self.project.sequences[self.seq_index]);
+        self.project.restore_used_media();
         self.status = if ok { "Redo".into() } else { "Nothing to redo".into() };
         self.fix_selection();
     }
@@ -423,6 +437,11 @@ impl Editor {
     }
 
     /// Deletes every selected clip as one undo step.
+    /// Is the rotoscope of this clip being worked on? Then the whole picture is shown.
+    pub fn works_on_roto(&self, clip: Id) -> bool {
+        self.canvas_tool == CanvasTool::Roto && !self.playing && !self.clean_picture && self.export.is_none() && self.single_selected() == Some(clip)
+    }
+
     /// The mask picked on the picture, if it belongs to the one selected clip.
     pub fn picked_mask(&self) -> Option<(Id, Id)> {
         let (c, m) = self.selected_mask?;
@@ -530,6 +549,12 @@ impl Editor {
     }
 
     pub fn delete_selected(&mut self, ripple: bool) {
+        if let Some((clip, at_start)) = self.picked_transition() {
+            self.selected_transition = None;
+            self.change_transition(clip, at_start, None, None);
+            self.status = "Transition deleted".into();
+            return;
+        }
         if self.selection.is_empty() {
             return;
         }
@@ -698,11 +723,16 @@ impl Editor {
         if tool != CanvasTool::Pen {
             crate::panels::canvas::finish_pen(self);
         }
+        self.roto.rest();
         self.canvas_tool = tool;
+        if tool == CanvasTool::Roto {
+            crate::panels::roto::pick_clip(self);
+        }
         self.status = match tool {
             CanvasTool::Select => "Select tool — click the picture to pick a clip, drag to move it".into(),
             CanvasTool::Pen => "Pen tool — select a clip, then click points on the picture to draw a mask".into(),
             CanvasTool::Shape => format!("Shape tool — drag on the picture to draw a {} (Shift keeps it even)", self.shape_kind.label().to_lowercase()),
+            CanvasTool::Roto => "Rotoscope — draw around somebody or something, then Track".into(),
             CanvasTool::Text => "Text tool — click the picture to type text, or click existing text to change it".into(),
         };
     }
@@ -1142,9 +1172,13 @@ impl HalosApp {
                 // Esc first finishes a mask being drawn with the pen.
                 if ed.pen.is_some() {
                     crate::panels::canvas::finish_pen(ed);
+                } else if ed.roto.cancel() {
+                    ed.status = "Outline canceled".into();
                 } else if ed.picked_mask().is_some() {
                     // Then back from the mask to its clip.
                     ed.selected_mask = None;
+                } else if ed.picked_transition().is_some() {
+                    ed.selected_transition = None;
                 } else if !ed.selection.is_empty() {
                     ed.selection.clear();
                     ed.status = "Selection cleared".into();
@@ -1164,6 +1198,7 @@ impl HalosApp {
             Action::PenTool => ed.set_canvas_tool(CanvasTool::Pen),
             Action::ShapeTool => ed.set_canvas_tool(CanvasTool::Shape),
             Action::TextTool => ed.set_canvas_tool(CanvasTool::Text),
+            Action::RotoTool => ed.set_canvas_tool(CanvasTool::Roto),
             Action::RazorTool => tl.tool = Tool::Razor,
             Action::ToggleSnapping => {
                 tl.snapping = !tl.snapping;
@@ -1267,7 +1302,7 @@ impl HalosApp {
             item(ui, &mut fire, Action::AddTransition, true);
             item(ui, &mut fire, Action::AddAdjustment, true);
             ui.separator();
-            item(ui, &mut fire, Action::Delete, has_sel);
+            item(ui, &mut fire, Action::Delete, has_sel || ed.picked_transition().is_some());
             item(ui, &mut fire, Action::RippleDelete, has_sel);
             ui.separator();
             item(ui, &mut fire, Action::SelectAll, true);
@@ -1573,6 +1608,7 @@ impl eframe::App for HalosApp {
 
         self.ed.poll_save(&ctx);
         self.ed.poll_light_map(&ctx);
+        crate::panels::roto::poll(&mut self.ed, &ctx);
         self.autosave.tick(&ctx, self.ed.dirty || self.ed.saving.is_some(), &self.ed.project, self.ed.project_path.as_ref());
         self.close_prompt(&ctx);
         self.advance_playback(&ctx);
@@ -1843,6 +1879,44 @@ mod tests {
         assert!(ed.selection.is_empty());
         ed.toggle_selected(v);
         assert_eq!(ed.selection.len(), 2);
+    }
+
+    /// What a panel writes on screen.
+    fn words(ed: &mut Editor, panel: fn(&mut egui::Ui, &mut Editor)) -> String {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 2400.0));
+        let mut text = String::new();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| panel(ui, ed));
+            out.textures_delta.clear();
+            text = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(format!("{}\n", t.galley.text())) } else { None }).collect();
+        }
+        text
+    }
+
+    #[test]
+    fn a_video_linked_to_its_sound_has_its_controls() {
+        use crate::panels::{browser, inspector};
+        let (mut ed, v, a) = linked();
+        // Clicked on the timeline, still linked: its settings, and effects go to the picture.
+        ed.select_only(v);
+        browser::add_effect(&mut ed, "gaussian_blur");
+        assert_eq!(ed.seq().find_clip(v).unwrap().1.effects.len(), 1);
+        assert!(ed.seq().find_clip(a).unwrap().1.effects.is_empty());
+        let (look, fx) = (words(&mut ed, inspector::ui), words(&mut ed, inspector::clip_effects));
+        assert!(look.contains("Transform") && !look.contains("clips selected"), "{look}");
+        assert!(fx.contains("Gaussian Blur") && !fx.contains("clips selected"), "{fx}");
+        // Clicking the sound shows the sound.
+        ed.select_only(a);
+        let look = words(&mut ed, inspector::ui);
+        assert!(look.contains(egui_phosphor::regular::WAVEFORM) && !look.contains("Transform"), "{look}");
+        // A third clip with them is a group again.
+        let other = halos_core::Clip::new("t", halos_core::ClipSource::Color { rgba: [0, 0, 0, 255] }, 200, 10);
+        let id = other.id;
+        ed.project.sequences[0].tracks[0].clips.push(other);
+        ed.toggle_selected(id);
+        assert!(words(&mut ed, inspector::ui).contains("3 clips selected"));
+        assert!(words(&mut ed, inspector::clip_effects).contains("3 clips selected"));
     }
 
     /// Ejects `tab` into a floating window, like the tab menu's "Eject".

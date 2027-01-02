@@ -4,7 +4,7 @@
 use halos_core::anim::{CURVE_POINTS, Curve};
 use halos_core::drawing::SmoothingKind;
 use halos_core::{ops, 
-    AnimPath, BrushKind, DrawTool, Drawing, LayerItem, BezierPath, Clip, ClipSource, Ease, Edit, Effect, FillKind, Frame, FrameRate, Id, Marker, Mask, MediaItem, MediaKind, Param, PathPoint, Sequence, ShapeKind, ShapeStyle,
+    AnimPath, BrushKind, DrawTool, Drawing, LayerItem, BezierPath, Clip, ClipSource, Ease, Edit, Effect, FillKind, Frame, FrameRate, Id, Marker, Mask, MediaItem, MediaKind, Param, PathPoint, Sequence, ShapeKind, ShapeStyle, Smooth,
     TitleStyle, Track, TrackKind, Transition,
 };
 use serde_json::{Map, Value, json};
@@ -29,11 +29,13 @@ Anything not covered by a dedicated tool: get_clip, then update_clip with a JSON
 
 Look: every clip has color (color.exposure, contrast, highlights, shadows, temperature, tint, saturation, vibrance; lift/gamma/gain wheels through update_clip), crop, blend mode and effects; an adjustment layer (add_adjustment_layer) applies them to everything below. copy_look repeats a look on other clips. Join shots with set_transition.
 
-Editing: set_speed (slow motion, reverse), freeze_frame, duplicate_clips; import_subtitles / export_subtitles for SRT and VTT. For vertical video, set_sequence to 1080x1920 and set clips' \"fit\" to \"Fill\", or use the blur_fill effect for a blurred background.
+Editing: set_speed (slow motion, reverse; smooth:true makes slow motion fluid, else frames repeat), freeze_frame, duplicate_clips; import_subtitles / export_subtitles for SRT and VTT. For vertical video, set_sequence to 1080x1920 and set clips' \"fit\" to \"Fill\", or use the blur_fill effect for a blurred background.
 
 Sound: audio clips have volume_db, fades (audio_fade effect) and other audio_ effects. You can't listen, so check audio with audio_levels (peak/RMS dBFS over time of what playback and export hear; animation:true gives it per animation frame, to time drawings to the sound).
 
 Audio Edit is a full audio editor of its own (voice cleaning, multitrack, effects, text editing, mixing): the sound_ tools, with get_sound_edit first. There all times are SECONDS, also plain numbers, and undo is sound_undo. To make somebody's voice sound good: sound_add the file (or from_video:true for the video's sound), sound_voice {\"fix\":true}, sound_measure to check, then sound_save (to_video:true puts it back on the video). Edit talking with sound_text (hear, then cut ums or phrases). You can't listen: check with sound_measure (loudness, problems) and sound_look (a picture by pitch).
+
+Cutting somebody out of a video: rotoscope follows a subject through a clip from one rough box or outline (a small AI model, on any computer; the first time it needs the user's yes to a download). Look at several frames with snapshot afterwards; where the edge is off, correct it with edit_rotoscope and call rotoscope again from there. edit_rotoscope own_layer:true puts the subject above, so text can go behind them.
 
 Lighting: set_light puts a movable light on any clip (Advance Lighting), shading it as if it had depth: x/y in percent across the clip, height, color, ambient, contrast. It works on every computer. For a photo or video, make_light_map has an AI model work out the true shapes in it first (needs a graphics card, and the user's yes to a download the first time). Keyframe x/y to sweep the light. Check with snapshot.
 
@@ -82,6 +84,8 @@ pub fn list() -> Vec<ToolDef> {
     v.splice(at..at, crate::canvas_tools::list().into_iter().chain(crate::image_tools::list()).chain(crate::photo_tools::list()).chain(crate::character_tools::list()));
     let at = v.iter().position(|t| t.name == "set_light").map_or(v.len(), |i| i + 1);
     v.splice(at..at, crate::light_tools::list());
+    let at = v.iter().position(|t| t.name == "remove_mask").map_or(v.len(), |i| i + 1);
+    v.splice(at..at, crate::roto_tools::list());
     v.extend(crate::sound_tools::list());
     v
 }
@@ -102,6 +106,8 @@ fn base_list() -> Vec<ToolDef> {
         tool("replace_media", "Swap the file behind a media item for another of the same kind, usually its compressed copy, without changing anything edited: every clip, animation sound and background using it keeps its place, length, trims, effects, masks and keyframes (they point at the media id, which stays). A copy with the same shape keeps the old picture size, so a smaller-resolution copy fills the same space. E.g. {\"media\":\"interview.mp4\",\"path\":\"C:/Users/me/Documents/Compressed/interview_small.mp4\"}.", json!({ "media": s("Media id or name"), "path": s("Full path of the new file (same kind: video, sound or picture)") }), &["media", "path"]),
         tool("create_folder", "Make a media folder (and its parents). Use / between levels.", json!({ "path": s("e.g. \"Footage/B-roll\"") }), &["path"]),
         tool("move_media", "Put media items in a folder.", json!({ "media": json!({ "type": "array", "items": { "type": "string" }, "description": "Media ids or names" }), "folder": s("Folder path, \"\" = root") }), &["media", "folder"]),
+        tool("delete_media", "Remove media items from the project, with everything made of them: their clips on the timeline (locked tracks too), their sounds in Audio Edit, and fills, backgrounds and light maps using them. The files on disk stay. If any is in use, nothing happens until confirm:true; the error says what would go, so tell the user first. undo brings the clips back with their media; an unused item has to be imported again. E.g. {\"media\":[\"old take.mp4\"],\"confirm\":true}.", json!({ "media": json!({ "type": "array", "items": { "type": "string" }, "description": "Media ids or names" }), "confirm": b("Needed when the media is in use") }), &["media"]),
+        tool("delete_folder", "Remove a media folder with its subfolders and all media in them (as delete_media does; files on disk stay). If there is media inside, nothing happens until confirm:true; the error says what would go, so tell the user first. To keep the media, move_media it out before. E.g. {\"path\":\"Footage/Old\",\"confirm\":true}.", json!({ "path": s("Folder path, e.g. \"Footage/Old\""), "confirm": b("Needed when the folder has media in it") }), &["path"]),
         tool("add_media_clip", "Put a media item on the timeline. Video with sound gets a linked audio clip too. Without a track it goes on the top video track that's free there (a new top track if none is), audio on a free audio track.", json!({ "media": s("Media id or name"), "start": t("Sequence time; default the playhead"), "duration": t("Default the whole media (pictures: 5s)"), "source_in": t("Where in the media to start; default 0"), "track": track.clone(), "with_audio": b("Also place a video's sound (default true)") }), &["media"]),
         tool("add_title", "Add a text clip (sizes are px of a 1080-line frame; bold by default, no shadow). E.g. {\"text\":\"SALE\",\"size\":200,\"color\":[255,214,10],\"outline\":8,\"outline_color\":[0,0,0]}. Titles animate in and out by themselves: anim_in/anim_out = none, fade (default), slide_up, slide_left, pop (springy grow), typewriter, roll (credits); anim_seconds sets their length (default 0.5). Other style settings (line_spacing, shadow_*...) via update_clip on source.Title.style.", json!({ "anim_in": json!({ "type": "string", "enum": ["none", "fade", "slide_up", "slide_left", "pop", "typewriter", "roll"] }), "anim_out": json!({ "type": "string", "enum": ["none", "fade", "slide_up", "slide_left", "pop", "typewriter", "roll"] }), "anim_seconds": n("Length of the in and out animations, default 0.5"), "text": s("The text (\\n for new lines)"), "start": t("Default the playhead"), "duration": t("Default 5s"), "track": track.clone(), "x": n("Center offset from frame center, px"), "y": n("px, +down"), "size": n("Font size px (default 96)"), "color": rgba("Text color"), "font": s("Font family, e.g. \"Segoe UI\" (default), \"Bahnschrift\", \"Georgia\", \"Arial Black\" (list_fonts lists what is installed), or the path of a .ttf/.otf file. Families without a bold face draw bold titles in their regular face."), "bold": b("Default true"), "italic": b(""), "align": json!({ "type": "string", "enum": ["left", "center", "right"] }), "outline": n("Outline width px (0 = none)"), "outline_color": rgba("Default black"), "shadow": b("Adds a Drop Shadow effect (default false). Only when the user asks for one, or the text color is close to what is behind it (e.g. white text over bright footage) and it would be hard to read. Tune it like any effect: effects.N.params = [Distance px, Angle °, Radius px, Intensity %, Red, Green, Blue]"), "background": rgba("Box color behind the text (adds the box); the start color of a gradient box"), "background_fill": json!({ "type": "string", "enum": ["none", "solid", "linear", "radial", "media"], "description": "How the box is painted: none (no box), or (adds the box) a color, a linear gradient (background -> background_color2 at background_angle), a radial gradient (background in the middle fading to background_color2), or a picture (background_media)" }), "background_color2": rgba("Gradient end color"), "background_angle": n("Linear gradient direction, degrees (0 = left to right, 90 = top to bottom)"), "background_media": s("Media id or name of a picture or video filling the box (sets background_fill media)"), "background_radius": n("Box corner rounding px (default half the padding)"), "background_padding": n("Box padding px, default 24") }), &["text"]),
         tool("add_shape", "Add a vector shape clip: Rectangle, Ellipse, Triangle, Line, Polygon, Star or Arrow.", json!({ "kind": s("Shape kind"), "width": n("px, default 400"), "height": n("px, default 400"), "x": n("Center offset from frame center, px"), "y": n("px, +down"), "fill": rgba("Fill color"), "stroke": rgba("Outline color (adds an outline)"), "stroke_width": n("Outline width px"), "corner_radius": n("Rectangle corners, px"), "start": t("Default the playhead"), "duration": t("Default 5s"), "track": track.clone() }), &["kind"]),
@@ -109,11 +115,11 @@ fn base_list() -> Vec<ToolDef> {
         tool("add_adjustment_layer", "Add an adjustment layer: an empty clip above the others whose color, crop, masks and effects change everything below it while it lasts (its opacity is how strong). Add it, then use set_property (color.exposure...) or add_effect on it. E.g. {\"start\":0,\"duration\":\"10s\"}.", json!({ "start": t("Default the playhead"), "duration": t("Default 5s"), "name": s("Default \"Adjustment\"") }), &[]),
         tool("duplicate_clips", "Copy clips (linked sound too if listed) to another time, keeping their layout. Nothing is overwritten: a copy goes to a free track if its own is taken. E.g. {\"clips\":[\"Logo\"],\"at\":\"12s\"}.", json!({ "clips": json!({ "type": "array", "items": { "type": "string" }, "description": "Clip ids or names" }), "at": t("Where the first copy starts; default right after the clips") }), &["clips"]),
         tool("copy_look", "Give clips the look of another clip: placement, fit, crop, blend, color and effects; between sound clips: volume, fades and audio effects. Length, content and transitions stay.", json!({ "from": s("Clip id or name to copy from"), "to": json!({ "type": "array", "items": { "type": "string" }, "description": "Clips that get it" }) }), &["from", "to"]),
-        tool("set_speed", "Play a video or sound clip faster, slower or backwards. Its length changes to match, linked clips follow and later clips on those tracks move along. E.g. {\"clip\":\"Run\",\"speed\":50} for half-speed slow motion.", json!({ "clip": clip.clone(), "speed": n("Percent, 5-2000: 100 = normal, 200 = twice as fast"), "reverse": b("Play backwards; default stays as it is") }), &["clip", "speed"]),
+        tool("set_speed", "Play a video or sound clip faster, slower or backwards. Its length changes to match, linked clips follow and later clips on those tracks move along. For slow motion of a video set smooth:true: it makes new pictures between the video's frames by following how things move, in playback and export, where a slowed clip otherwise repeats frames and stutters. Cuts inside the clip stay cuts. E.g. {\"clip\":\"Run\",\"speed\":25,\"smooth\":true}. Very fast or tangled movement can warp: check with snapshot between frames, and use \"blend\" or off if it does. It is the smooth_slowmo effect of the clip.", json!({ "clip": clip.clone(), "speed": n("Percent, 5-2000: 100 = normal, 200 = twice as fast; default stays as it is"), "reverse": b("Play backwards; default stays as it is"), "smooth": json!({ "type": ["boolean", "string"], "enum": [true, false, "motion", "blend", "off"], "description": "Fluid slow motion, for speeds below 100: true or \"motion\" follows the movement (best), \"blend\" only mixes neighboring frames (lighter, moving things look double), false removes it. Default stays as it is" }) }), &["clip"]),
         tool("freeze_frame", "Hold a video clip's picture still at a time: cuts there and puts in a still frame; what follows moves later.", json!({ "clip": clip.clone(), "at": t("Which moment, in sequence time; default the playhead"), "duration": t("How long it holds; default 2s") }), &["clip"]),
         tool("import_subtitles", "Put subtitles on their own new top track, one title clip per line, centered near the bottom (move or restyle them like any title). Give a file (.srt or .vtt), or the text itself in either format, e.g. {\"text\":\"1\\n00:00:01,000 --> 00:00:03,000\\nHello!\"}.", json!({ "path": s("Path of an .srt or .vtt file"), "text": s("Or SRT/VTT text"), "at": t("Sequence time of the subtitles' 0:00; default 0"), "size": n("Text size, px of a 1080-line frame"), "color": rgba("Text color") }), &[]),
         tool("export_subtitles", "Save the titles as an .srt subtitle file (replaces the file if it exists): the Subtitles track, or the given one.", json!({ "path": s("Path ending in .srt"), "track": s("Track id or name") }), &["path"]),
-        tool("update_clip", "Change any clip settings with a JSON merge patch (RFC 7386) on the clip's JSON from get_clip: objects merge, arrays and values replace, null removes. E.g. {\"name\":\"Intro\",\"transform\":{\"opacity\":{\"value\":50}},\"blend\":\"Screen\"}.", json!({ "clip": clip.clone(), "patch": json!({ "type": "object", "description": "Merge patch" }) }), &["clip", "patch"]),
+        tool("update_clip", "Change any clip settings with a JSON merge patch (RFC 7386) on the clip's JSON from get_clip: objects merge, arrays and values replace, null removes. E.g. {\"name\":\"Intro\",\"transform\":{\"opacity\":{\"value\":50}},\"blend\":\"Screen\"}. Resize a shape (px): {\"source\":{\"Shape\":{\"style\":{\"width\":600,\"height\":200}}}}.", json!({ "clip": clip.clone(), "patch": json!({ "type": "object", "description": "Merge patch" }) }), &["clip", "patch"]),
         tool("move_clip", "Move a clip in time and/or to another track (linked clips follow).", json!({ "clip": clip.clone(), "start": t("New sequence start"), "track": track.clone() }), &["clip"]),
         tool("trim_clip", "Change where a clip starts and/or ends on the sequence (its content stays in place, like dragging an edge).", json!({ "clip": clip.clone(), "start": t("New start edge"), "end": t("New end edge") }), &["clip"]),
         tool("split", "Cut at a time: one clip, or every clip under it.", json!({ "at": t("Where to cut"), "clip": s("Only this clip (default: all unlocked tracks)") }), &["at"]),
@@ -126,7 +132,7 @@ fn base_list() -> Vec<ToolDef> {
         tool("remove_mask", "Delete a mask from a clip.", json!({ "clip": clip.clone(), "mask": s("Mask id or name") }), &["clip", "mask"]),
         tool("add_effect", "Add an effect from the catalog (describe topic:effects; Glow, blurs, keying, stylize, LUT, sound...) to a clip. Picture effects go on video-track clips, sound effects (audio_...: EQ, compressor, reverb, voice, noise removal, fade) on audio-track clips. The lut effect needs `file`. Its params become effects.N.params.M properties to set or keyframe with set_property. Shape Morph (\"shape_morph\", on shape clips) turns the shape into another: params [into (0 Circle, 1 Square, 2 Rounded Square, 3 Triangle, 4 Diamond, 5 Star, 6 Hexagon), amount %]; keyframe amount 0 -> 100 with curve \"bounce\" for a springy morph.", json!({ "clip": clip.clone(), "effect": s("Effect id"), "params": json!({ "type": "array", "items": { "type": "number" }, "description": "Values in catalog order (default the catalog defaults)" }), "file": s("For lut: path of a .cube file") }), &["clip", "effect"]),
         tool("set_light", "Advance Lighting: a light you can move over a clip, as if the picture had depth (relighting). Adds the effect to the clip, or changes the one it has; only what you give changes. `x`/`y` place the light across the clip in percent (0,0 its top-left corner, 100,100 bottom-right; outside that is allowed), `height` lifts it off the surface (percent of the clip's half diagonal: low = raking light with strong shading, high = flat and even), `intensity` percent, `color` [r,g,b], `falloff` 0-100 (how fast it dims with distance), `ambient` 0-100 (how bright unlit parts stay), `contrast` 0-100 (100 = hard cel-shaded edge), `shine` 0-100 (glossy highlight). The surface: by default it is worked out from the picture itself (`roundness` px: how far in from the outline it curves; `detail` 0-100: how much brighter parts stand out; `depth` percent: how strong the relief is), which suits cut-out characters, titles and shapes best. `map` names a project picture or video that is a normal map of the clip (same framing and timing) for a true surface; \"none\" goes back. `quality`: standard (any computer), high or detailed (an AI-made map: make it with make_light_map, which also sets the quality; without one it is drawn as standard, as the reply's `lighting` says). With keyframe:true the numbers are keyframed at `at`, to move the light over time. The effect's values are also effects.N.params.M for set_property. Check with snapshot. E.g. {\"clip\":\"Hero\",\"x\":15,\"y\":20,\"height\":35,\"color\":[255,190,120],\"ambient\":25}.", json!({ "clip": clip.clone(), "x": n("Light across the clip, percent"), "y": n("Light down the clip, percent"), "height": n("Percent, 1-300"), "intensity": n("Percent, 0-400"), "color": json!({ "type": "array", "items": { "type": "number" }, "description": "[r, g, b] 0-255" }), "falloff": n("0-100"), "contrast": n("0-100"), "ambient": n("0-100"), "depth": n("Percent, 0-400"), "roundness": n("px of a 1080-line frame, 0-200"), "detail": n("0-100"), "shine": n("0-100"), "quality": json!({ "type": "string", "enum": ["standard", "high", "detailed"] }), "map": s("Media id or name of a normal map, or \"none\""), "flip_map_y": b("The map's green points down"), "on": b("Switch the effect on or off"), "at": t("Sequence time of the keyframe; default the playhead"), "keyframe": b("Keyframe the numbers given") }), &["clip"]),
-        tool("set_transition", "Put a transition on a clip's start or end, or remove it (describe topic:transitions lists them: cross_dissolve, dip_black, wipe, push, zoom...). On a cut between two touching clips it joins them; on a free edge the clip comes from or goes to what's below. On audio clips any transition is a fade. E.g. {\"clip\":\"Shot 1\",\"edge\":\"out\",\"transition\":\"cross_dissolve\",\"duration\":\"0.5s\"}.", json!({ "clip": clip.clone(), "edge": json!({ "type": "string", "enum": ["in", "out"] }), "transition": s("Transition id, or \"none\""), "duration": t("Default 1s"), "params": json!({ "type": "array", "items": { "type": "number" }, "description": "Its settings in catalog order (default the catalog defaults)" }) }), &["clip", "edge", "transition"]),
+        tool("set_transition", "Put a transition on a clip's start or end, or remove it (describe topic:transitions lists them: cross_dissolve, dip_black, wipe, push, zoom...). On a cut between two touching clips it joins them; on a free edge the clip comes from or goes to what's below. On audio clips any transition is a fade. To change one that is there, leave out what stays. A dissolve or wipe between the two halves of a clip that was only split can't be seen (both sides show the same picture): trim a side, or use dip, push, zoom or blur. E.g. {\"clip\":\"Shot 1\",\"edge\":\"out\",\"transition\":\"cross_dissolve\",\"duration\":\"0.5s\"}, then {\"clip\":\"Shot 1\",\"edge\":\"out\",\"speed\":\"smooth\"}.", json!({ "clip": clip.clone(), "edge": json!({ "type": "string", "enum": ["in", "out"] }), "transition": s("Transition id, or \"none\". Needed when there is none yet"), "duration": t("Default 1s"), "speed": json!({ "type": "string", "enum": ["steady", "smooth", "fast_start", "fast_end"], "description": "How it speeds up and slows down (default steady)" }), "params": json!({ "type": "array", "items": { "type": "number" }, "description": "Its settings in catalog order (default the catalog defaults)" }) }), &["clip", "edge"]),
         tool("add_track", "Add a video or audio track.", json!({ "kind": json!({ "type": "string", "enum": ["video", "audio"] }), "position": json!({ "type": "string", "enum": ["top", "bottom"], "description": "Video: top = new top layer (default). Audio: always after the others" }), "name": s("Custom name (default V#/A#)") }), &["kind"]),
         tool("update_track", "Rename, lock, hide/show (enabled), solo or recolor a track.", json!({ "track": track.clone(), "name": s(""), "locked": b(""), "enabled": b("Visible/audible"), "solo": b(""), "color": rgba("Track color, or null for default") }), &["track"]),
         tool("remove_track", "Delete a track and its clips.", json!({ "track": track }), &["track"]),
@@ -270,6 +276,11 @@ impl<T> OkOrDefault<T> for Option<T> {
     }
 }
 
+/// The mask of a clip with this id or name.
+pub(crate) fn mask_of(c: &Clip, key: &str) -> Result<Id, String> {
+    pick("mask", key, c.masks.iter().map(|m| (m.id, m.name.clone(), ()))).map(|(id, _)| id)
+}
+
 fn clip_id(h: &dyn Host, key: &str) -> Result<Id, String> {
     pick("clip", key, seq(h).tracks.iter().flat_map(|t| t.clips.iter().map(|c| (c.id, c.name.clone(), ())))).map(|(i, _)| i)
 }
@@ -327,13 +338,16 @@ fn clip_summary(h: &dyn Host, c: &Clip) -> Value {
         o.insert("speed".into(), json!(c.speed));
         o.insert("reverse".into(), json!(c.reverse));
     }
+    if let Some(how) = c.smooth() {
+        o.insert("smooth".into(), json!(how.name().to_lowercase()));
+    }
     if c.freeze {
         o.insert("frozen_frame".into(), json!(true));
     }
     if let Some((track, _)) = seq(h).find_clip(c.id) {
         for (key, start) in [("transition_in", true), ("transition_out", false)] {
             if let Some(tr) = halos_core::ops::transition_of(track, c.id, start) {
-                o.insert(key.into(), json!({ "transition": tr.kind, "duration": show_time(tr.duration, r) }));
+                o.insert(key.into(), json!({ "transition": tr.kind, "duration": show_time(tr.duration, r), "speed": tr.pace }));
             }
         }
     }
@@ -341,7 +355,7 @@ fn clip_summary(h: &dyn Host, c: &Clip) -> Value {
         o.insert("disabled".into(), json!(true));
     }
     if !c.masks.is_empty() {
-        o.insert("masks".into(), json!(c.masks.iter().map(|m| json!({ "id": m.id, "name": m.name })).collect::<Vec<_>>()));
+        o.insert("masks".into(), json!(c.masks.iter().map(|m| if m.roto.is_some() { json!({ "id": m.id, "name": m.name, "rotoscope": true }) } else { json!({ "id": m.id, "name": m.name }) }).collect::<Vec<_>>()));
     }
     let animated: Vec<String> = param_paths(c).into_iter().filter(|(_, p)| p.is_animated()).map(|(k, _)| k).collect();
     if !animated.is_empty() {
@@ -577,6 +591,25 @@ fn kind_of_path(path: &std::path::Path) -> Option<MediaKind> {
     })
 }
 
+/// Takes media out of every sequence (one undo step in each that used it) and Audio Edit.
+fn clear_media(h: &mut dyn Host, media: &[Id]) -> Result<(), String> {
+    let open = h.seq_index();
+    for i in 0..h.project().sequences.len() {
+        if let Some(edit) = h.project().sequences[i].without_media(media) {
+            h.use_sequence(i);
+            let done = apply(h, edit);
+            h.use_sequence(open);
+            done?;
+        }
+    }
+    if h.project().media_use(media).sounds > 0 {
+        h.sound_step("");
+        h.project_mut().sound.drop_media(media);
+        h.sound_step("Delete media");
+    }
+    Ok(())
+}
+
 fn ensure_folder(p: &mut halos_core::Project, folder: &str) -> String {
     let folder = folder.trim().trim_matches('/').to_string();
     if !folder.is_empty() && !p.bins.contains(&folder) {
@@ -718,9 +751,9 @@ const ANIMATION_TOOLS: [&str; 33] = [
 const FRAME_TOOLS: [&str; 8] = ["get_animation", "set_animation", "add_frame", "set_frame", "delete_frame", "set_onion", "add_sound", "remove_sound"];
 /// Tools that work on the video edit's sequence. The rest (projects, media, undo,
 /// playhead, snapshot, export...) work on whichever sequence is open.
-const EDIT_TOOLS: [&str; 35] = [
+const EDIT_TOOLS: [&str; 37] = [
     "set_light", "make_light_map", "get_clip", "add_media_clip", "add_title", "add_shape", "add_solid", "update_clip", "move_clip", "trim_clip", "split", "delete_clips", "set_property", "remove_keyframe", "set_curve", "add_mask",
-    "set_mask_path", "remove_mask", "add_effect", "set_transition", "add_track", "update_track", "remove_track", "set_sequence", "add_marker", "remove_marker", "set_in_out", "select",
+    "set_mask_path", "remove_mask", "rotoscope", "edit_rotoscope", "add_effect", "set_transition", "add_track", "update_track", "remove_track", "set_sequence", "add_marker", "remove_marker", "set_in_out", "select",
     "add_adjustment_layer", "duplicate_clips", "copy_look", "set_speed", "freeze_frame", "import_subtitles", "export_subtitles",
 ];
 
@@ -787,6 +820,7 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Result<Value, String>
             let c = clip_of(h, args, "clip")?;
             let t = seq(h).find_clip(c.id).map(|(t, _)| t.name.clone());
             let mut v = serde_json::to_value(&c).map_err(|e| e.to_string())?;
+            crate::roto_tools::sum_up(&mut v, &c);
             let r = rate(h);
             v["track"] = json!(t);
             v["properties"] = json!(param_paths(&c).into_iter().map(|(k, p)| (k, json!({ "value": p.value, "keyframes": p.keys.iter().map(|k| json!({ "at": show_time(c.start + k.at, r), "value": k.value, "curve": k.ease })).collect::<Vec<_>>() }))).collect::<Map<_, _>>());
@@ -857,6 +891,34 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Result<Value, String>
                 }
             }
             Ok(json!({ "moved": ids.len(), "folder": folder }))
+        }
+        "delete_media" => {
+            let ids: Vec<Id> = need(args, "media")?.as_array().ok_or("`media` must be a list")?.iter().map(|v| media_id(h, v.as_str().unwrap_or_default())).collect::<Result<_, _>>()?;
+            if ids.is_empty() {
+                return Err("`media` is empty".into());
+            }
+            let used = h.project().media_use(&ids);
+            if used.any() && get(args, "confirm").and_then(Value::as_bool) != Some(true) {
+                return Err(format!("in use: {} would go too. Call again with confirm:true to delete anyway", used.text()));
+            }
+            clear_media(h, &ids)?;
+            let n = h.project_mut().delete_media(&ids);
+            Ok(json!({ "deleted": n, "also_removed": used.text() }))
+        }
+        "delete_folder" => {
+            let path = need_str(args, "path")?.trim().trim_matches('/').to_string();
+            if path.is_empty() || !h.project().has_folder(&path) {
+                return Err(format!("no folder \"{path}\"; folders: {}", h.project().bins.join(", ")));
+            }
+            let ids = h.project().media_within(&path);
+            let used = h.project().media_use(&ids);
+            if !ids.is_empty() && get(args, "confirm").and_then(Value::as_bool) != Some(true) {
+                let also = if used.any() { format!(", used by {}, which would go too", used.text()) } else { String::new() };
+                return Err(format!("\"{path}\" has {} media item(s) in it{also}. Call again with confirm:true to delete it all", ids.len()));
+            }
+            clear_media(h, &ids)?;
+            let n = h.project_mut().delete_folder(&path).map_err(|e| e.to_string())?;
+            Ok(json!({ "deleted_folder": path, "deleted_media": n, "also_removed": used.text() }))
         }
         "add_media_clip" => add_media_clip(h, args),
         "add_title" => {
@@ -997,14 +1059,37 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Result<Value, String>
         }
         "set_speed" => {
             let c = clip_of(h, args, "clip")?;
-            let speed = f32_arg(args, "speed").ok_or("`speed` must be a number (percent)")?;
+            let smooth = match get(args, "smooth") {
+                None => None,
+                Some(Value::Bool(on)) => Some(on.then_some(Smooth::Motion)),
+                Some(v) => match v.as_str().map(str::to_lowercase).as_deref() {
+                    Some("motion" | "true" | "on") => Some(Some(Smooth::Motion)),
+                    Some("blend") => Some(Some(Smooth::Blend)),
+                    Some("off" | "false" | "none") => Some(None),
+                    _ => return Err("smooth is true (or \"motion\"), \"blend\" or false".into()),
+                },
+            };
+            let speed = match get(args, "speed") {
+                None if smooth.is_some() || get(args, "reverse").is_some() => c.speed,
+                _ => f32_arg(args, "speed").ok_or("`speed` must be a number (percent)")?,
+            };
             if !(5.0..=2000.0).contains(&speed) {
                 return Err("speed must be 5-2000 percent (100 = normal)".into());
             }
             let reverse = get(args, "reverse").and_then(Value::as_bool).unwrap_or(c.reverse);
-            let edit = ops::set_speed(seq(h), c.id, speed, reverse).map_err(|e| format!("can't do that: {e}"))?;
+            if smooth.flatten().is_some() {
+                let shows = matches!(c.source, ClipSource::Media(m) if h.project().media(m).is_some_and(|m| m.kind == MediaKind::Video));
+                if !shows || seq(h).find_clip(c.id).is_none_or(|(t, _)| t.kind != TrackKind::Video) {
+                    return Err("smooth is for video clips: give the video's clip, not its sound or a picture".into());
+                }
+            }
+            let edit = ops::retime(seq(h), c.id, speed, reverse, smooth).map_err(|e| format!("can't do that: {e}"))?;
             apply(h, edit)?;
-            added(h, c.id)
+            let mut v = added(h, c.id)?;
+            if smooth.flatten().is_some() && speed >= 100.0 {
+                v["note"] = json!("smooth shows only below 100 % speed");
+            }
+            Ok(v)
         }
         "freeze_frame" => {
             let c = clip_of(h, args, "clip")?;
@@ -1050,7 +1135,9 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Result<Value, String>
             let c = clip_of(h, args, "clip")?;
             let mut v = serde_json::to_value(&c).map_err(|e| e.to_string())?;
             merge_patch(&mut v, need(args, "patch")?);
+            crate::roto_tools::leave_out(&mut v);
             let mut new: Clip = serde_json::from_value(v).map_err(|e| format!("the patched clip isn't valid: {e}"))?;
+            crate::roto_tools::put_back(&mut new, &c);
             new.id = c.id;
             // A title style shadow switched on becomes the Drop Shadow effect.
             new.upgrade_title_shadow();
@@ -1191,7 +1278,10 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Result<Value, String>
         "set_mask_path" => {
             let mut c = clip_of(h, args, "clip")?;
             let key = need_str(args, "mask")?;
-            let (mid, _) = pick("mask", key, c.masks.iter().map(|m| (m.id, m.name.clone(), ())))?;
+            let mid = mask_of(&c, key)?;
+            if c.masks.iter().any(|m| m.id == mid && m.roto.is_some()) {
+                return Err("that is a rotoscope: change its outline with edit_rotoscope".into());
+            }
             let points = parse_points(need(args, "points")?)?;
             let at = time_arg(h, args, "at")?.unwrap_or(h.playhead()) - c.start;
             let keyframe = get(args, "keyframe").and_then(Value::as_bool).unwrap_or(false);
@@ -1238,24 +1328,39 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Result<Value, String>
         }
         "set_light" => set_light(h, args),
         crate::light_tools::NAME => crate::light_tools::call(h, args),
+        _ if crate::roto_tools::is(name) => crate::roto_tools::call(h, name, args),
         "set_transition" => {
             let c = clip_of(h, args, "clip")?;
-            let kind = need_str(args, "transition")?;
-            let tr = if kind.eq_ignore_ascii_case("none") {
-                None
-            } else {
-                let spec = halos_effects::catalog::transition(kind).ok_or_else(|| format!("no transition \"{kind}\" (describe topic:transitions)"))?;
-                let duration = time_arg(h, args, "duration")?.unwrap_or(rate(h).seconds_to_frames(1.0)).max(1);
-                let mut params = spec.defaults();
-                for (p, v) in params.iter_mut().zip(get(args, "params").and_then(Value::as_array).into_iter().flatten()) {
-                    *p = v.as_f64().ok_or("`params` must be numbers")? as f32;
-                }
-                Some(Transition { kind: spec.id.to_string(), duration, params })
-            };
             let at_start = match need_str(args, "edge")? {
                 "in" => true,
                 "out" => false,
                 e => return Err(format!("edge must be in or out, not {e}")),
+            };
+            // Without a name: the transition that is there, changed.
+            let old = seq(h).find_clip(c.id).and_then(|(t, c)| ops::transition_of(t, c.id, at_start)).cloned();
+            let kind = match get(args, "transition").and_then(Value::as_str) {
+                Some(k) => k.to_string(),
+                None => old.as_ref().map(|t| t.kind.clone()).ok_or("there is no transition here yet: give `transition`")?,
+            };
+            let kind = kind.as_str();
+            let old = old.filter(|t| t.kind.eq_ignore_ascii_case(kind));
+            let tr = if kind.eq_ignore_ascii_case("none") {
+                None
+            } else {
+                let spec = halos_effects::catalog::transition(kind).ok_or_else(|| format!("no transition \"{kind}\" (describe topic:transitions)"))?;
+                let duration = time_arg(h, args, "duration")?.or(old.as_ref().map(|t| t.duration)).unwrap_or(rate(h).seconds_to_frames(1.0)).max(1);
+                let mut params = spec.defaults();
+                for (p, v) in params.iter_mut().zip(old.iter().flat_map(|t| &t.params)) {
+                    *p = *v;
+                }
+                for (p, v) in params.iter_mut().zip(get(args, "params").and_then(Value::as_array).into_iter().flatten()) {
+                    *p = v.as_f64().ok_or("`params` must be numbers")? as f32;
+                }
+                let pace = match get(args, "speed").and_then(Value::as_str) {
+                    None => old.as_ref().map(|t| t.pace).unwrap_or_default(),
+                    Some(s) => serde_json::from_value(json!(s)).map_err(|_| format!("speed must be steady, smooth, fast_start or fast_end, not {s}"))?,
+                };
+                Some(Transition { kind: spec.id.to_string(), duration, params, pace })
             };
             let edit = ops::set_transition(seq(h), c.id, at_start, tr).map_err(|e| format!("can't do that: {e}"))?;
             apply(h, edit)?;
@@ -2911,6 +3016,10 @@ mod tests {
         // Shape Morph: a square that bounces into a circle.
         let sq = call_ok(&mut h, "add_shape", json!({ "kind": "rectangle", "width": 300, "height": 300, "start": 0, "duration": 60, "track": "V3" }));
         let sq = sq["id"].as_str().unwrap().to_string();
+        call_ok(&mut h, "update_clip", json!({ "clip": sq, "patch": { "source": { "Shape": { "style": { "width": 360 } } } } }));
+        let v = call_ok(&mut h, "get_clip", json!({ "clip": sq })).to_string();
+        assert!(v.contains("\"width\":360") && v.contains("\"height\":300"), "{v}");
+        call_ok(&mut h, "undo", json!({}));
         let fx = call_ok(&mut h, "add_effect", json!({ "clip": sq, "effect": "shape_morph", "params": [0, 0] }));
         assert_eq!(fx["drawn"], true);
         call_ok(&mut h, "set_property", json!({ "clip": sq, "property": "effects.0.params.1", "value": 0, "at": 0, "keyframe": true, "curve": "bounce" }));
@@ -3085,6 +3194,55 @@ mod tests {
         assert_eq!(v["tracks"][0]["clips"][0]["name"], "pic.png");
         assert!(v["folders"].as_array().unwrap().contains(&json!("Stills")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleting_media_and_folders_takes_their_clips_after_a_yes() {
+        let mut h = Session::default();
+        for (name, folder) in [("a.png", "Old/Stills"), ("b.png", "Old"), ("c.png", "")] {
+            let mut m = MediaItem::new(name, name, MediaKind::Image, folder);
+            (m.width, m.height) = (8, 8);
+            h.project.media.push(m);
+        }
+        h.project.repair_folders();
+        for name in ["a.png", "c.png"] {
+            call_ok(&mut h, "add_media_clip", json!({ "media": name, "start": 0, "duration": 30 }));
+        }
+        let a = h.project.media[0].id;
+        h.project.sound.tracks.push(halos_core::sound::SoundTrack { sounds: vec![halos_core::sound::Sound::new("s", a, 0.0, 1.0)], ..Default::default() });
+        // Also from another sequence, which doesn't stay open.
+        let anim = h.project.ensure_animation();
+        h.project.sequences[anim].drawing.background = halos_core::backdrop::Background::Picture(a);
+        let before = h.project.clone();
+
+        // In use, or a folder with media in it: only after a yes.
+        let e = call(&mut h, "delete_media", &json!({ "media": ["c.png"] })).unwrap_err();
+        assert!(e.contains("1 clip"), "{e}");
+        let e = call(&mut h, "delete_folder", &json!({ "path": "Old" })).unwrap_err();
+        assert!(e.contains("2 media item(s)") && e.contains("1 sound in Audio Edit"), "{e}");
+        assert_eq!(h.project, before);
+        assert!(call(&mut h, "delete_folder", &json!({ "path": "Nope", "confirm": true })).is_err());
+
+        let v = call_ok(&mut h, "delete_folder", json!({ "path": "Old", "confirm": true }));
+        assert_eq!(v["deleted_media"], 2);
+        let p = call_ok(&mut h, "get_project", json!({}));
+        assert_eq!((p["folders"].as_array().unwrap().len(), p["media"].as_array().unwrap().len()), (0, 1));
+        assert_eq!(h.seq_index(), 0);
+        assert!(h.project.sound.tracks[0].sounds.is_empty() && h.project.sequences[anim].drawing.background.is_default());
+
+        // Undo brings the clip and its media back; sound_undo the sound.
+        call_ok(&mut h, "undo", json!({}));
+        assert_eq!(h.project.media(a).unwrap().bin, "Old/Stills");
+        assert_eq!(h.project.sequences[0].tracks, before.sequences[0].tracks);
+        call_ok(&mut h, "sound_undo", json!({}));
+        assert_eq!(h.project.sound.tracks[0].sounds.len(), 1);
+
+        // What nothing uses, and an empty folder, just go.
+        call_ok(&mut h, "create_folder", json!({ "path": "Empty" }));
+        call_ok(&mut h, "delete_folder", json!({ "path": "Empty" }));
+        h.project.media.push(MediaItem::new("d.png", "d.png", MediaKind::Image, ""));
+        call_ok(&mut h, "delete_media", json!({ "media": ["d.png"] }));
+        assert!(!h.project.media.iter().any(|m| m.name == "d.png"));
     }
 
     #[test]
@@ -3558,6 +3716,20 @@ mod tests {
         // Slow motion makes it longer; a freeze frame goes in at 1 s.
         assert_eq!(call_ok(&mut h, "set_speed", json!({ "clip": a, "speed": 50 }))["duration"]["frame"], 240);
         assert!(call(&mut h, "set_speed", &json!({ "clip": a, "speed": 0 })).unwrap_err().contains("5-2000"));
+        // Smooth slow motion: with the speed or later, without changing the length again.
+        let slow = call_ok(&mut h, "set_speed", json!({ "clip": a, "smooth": true }));
+        assert_eq!((slow["duration"]["frame"].clone(), slow["speed"].clone(), slow["smooth"].clone()), (json!(240), json!(50.0), json!("motion")));
+        assert_eq!(call_ok(&mut h, "set_speed", json!({ "clip": a, "smooth": "blend" }))["smooth"], "blend");
+        assert_eq!(find(&h, &a).effects.len(), 1, "changed, not added again");
+        assert!(call_ok(&mut h, "set_speed", json!({ "clip": a, "smooth": false }))["smooth"].is_null());
+        assert_eq!(call_ok(&mut h, "add_effect", json!({ "clip": a, "effect": "smooth_slowmo" }))["drawn"], true);
+        assert_eq!(find(&h, &a).smooth(), Some(Smooth::Motion), "the effect is the same thing");
+        call_ok(&mut h, "set_speed", json!({ "clip": a, "speed": 50, "smooth": "off" }));
+        assert!(call(&mut h, "set_speed", &json!({ "clip": a, "smooth": "very" })).unwrap_err().contains("blend"));
+        assert!(call(&mut h, "set_speed", &json!({ "clip": a })).unwrap_err().contains("speed"));
+        let song = clip(&call_ok(&mut h, "add_media_clip", json!({ "media": "song.wav", "start": "30s" })));
+        assert!(call(&mut h, "set_speed", &json!({ "clip": song, "speed": 50, "smooth": true })).unwrap_err().contains("video clips"));
+        call_ok(&mut h, "delete_clips", json!({ "clips": [song] }));
         let still = call_ok(&mut h, "freeze_frame", json!({ "clip": a, "at": "1s", "duration": "1s" }));
         assert_eq!((still["frozen_frame"].clone(), still["start"]["frame"].clone(), still["duration"]["frame"].clone()), (json!(true), json!(30), json!(30)));
         // A copy much later, joined to nothing; then the look of one on the other.
@@ -3571,6 +3743,9 @@ mod tests {
         let v = call_ok(&mut h, "set_transition", json!({ "clip": a, "edge": "out", "transition": "cross_dissolve", "duration": 10 }));
         assert_eq!(v["transition_out"]["transition"], "cross_dissolve");
         assert_eq!(call_ok(&mut h, "get_project", json!({}))["tracks"].to_string().matches("transition_in").count(), 1);
+        // Changed without naming it again.
+        let v = call_ok(&mut h, "set_transition", json!({ "clip": a, "edge": "out", "speed": "smooth" }));
+        assert_eq!((v["transition_out"]["transition"].as_str(), v["transition_out"]["speed"].as_str(), v["transition_out"]["duration"]["frame"].as_i64()), (Some("cross_dissolve"), Some("smooth"), Some(10)), "{v}");
         let wipe = call_ok(&mut h, "describe", json!({ "topic": "transitions" })).as_array().unwrap().iter().find(|t| t["id"] == "wipe").unwrap().clone();
         assert!(wipe["params"][0]["name"].is_string());
         call_ok(&mut h, "set_transition", json!({ "clip": still["id"], "edge": "in", "transition": "none" }));

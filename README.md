@@ -28,6 +28,9 @@ downloaded it from this page, choose **More info**, then **Run anyway**.
   titles, subtitles, and export to MP4, MOV, WebM, GIF and more.
 - **Lighting:** put a movable light on any clip. With a graphics card, an AI model finds the real
   shapes in a picture or video so the light follows them.
+- **Slow motion:** new in-between pictures are made, so slowed clips move smoothly.
+- **Rotoscope:** draw roughly around somebody, and a small AI model follows them through the clip.
+  It runs on any processor, and you can correct the outline by hand in every frame.
 - **Sound:** a multitrack audio editor with voice cleaning, repair, effects and mixing.
 - **Animation:** frame-by-frame drawing with layers, brushes and onion skin.
 - **Characters:** draw a character from a few sides, and it turns, bends and moves like 3D.

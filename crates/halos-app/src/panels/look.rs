@@ -3,7 +3,7 @@
 
 use egui::{Color32, DragValue, Pos2, RichText, Sense, Stroke, vec2};
 use egui_phosphor::regular as icon;
-use halos_core::{BlendMode, Clip, ClipSource, ColorCorrect, Crop, FitMode, Frame, Id, MediaKind, Param, TrackKind, Transition};
+use halos_core::{BlendMode, Clip, ClipSource, ColorCorrect, Crop, FitMode, Frame, Id, MediaKind, Param, Smooth, TrackKind, Transition};
 
 use crate::app::Editor;
 use crate::panels::inspector::{replace, row};
@@ -244,6 +244,9 @@ fn wheel(ui: &mut egui::Ui, label: &str, tip: &str, v: &mut [f32; 3], size: f32)
 fn speed(ui: &mut egui::Ui, ed: &mut Editor, id: Id, locked: bool) {
     let Some((_, c)) = ed.seq().find_clip(id) else { return };
     let (now, mut reverse, freeze) = (c.speed, c.reverse, c.freeze);
+    let video = ed.is_video(c);
+    let smooth = c.smooth();
+    let mut pick = smooth;
     if freeze {
         ui.label(RichText::new(format!("{}  Frozen frame: drag its edges to any length", icon::SNOWFLAKE)).size(11.0).color(theme::TEXT_DIM));
         return;
@@ -277,15 +280,29 @@ fn speed(ui: &mut egui::Ui, ed: &mut Editor, id: Id, locked: bool) {
                     set = Some(now);
                 }
             });
+            if video {
+                row(ui, "Smooth", |ui| {
+                    ui.add_enabled_ui(now < 100.0 || smooth.is_some(), |ui| {
+                        let list = egui::ComboBox::from_id_salt(("smooth", id)).selected_text(smooth.map_or("Off", Smooth::name)).show_ui(ui, |ui| {
+                            ui.selectable_value(&mut pick, None, "Off");
+                            ui.selectable_value(&mut pick, Some(Smooth::Motion), "Motion").on_hover_text("Follows how things move");
+                            ui.selectable_value(&mut pick, Some(Smooth::Blend), "Blend").on_hover_text("Lighter, but moving things look double");
+                        });
+                        list.response.on_hover_text("Fluid slow motion: new pictures between the video's frames").on_disabled_hover_text("For speeds below 100 %");
+                    });
+                });
+            }
         });
     });
     if let Some(s) = set {
         ed.set_speed(id, s, reverse);
     }
+    if pick != smooth {
+        ed.set_smooth(id, pick);
+    }
 }
 
 fn transitions(ui: &mut egui::Ui, ed: &mut Editor, id: Id, locked: bool) {
-    use halos_effects::catalog;
     let Some((track, _)) = ed.seq().find_clip(id) else { return };
     let sound = track.kind == TrackKind::Audio;
     let now = [true, false].map(|start| halos_core::ops::transition_of(track, id, start).cloned());
@@ -294,51 +311,7 @@ fn transitions(ui: &mut egui::Ui, ed: &mut Editor, id: Id, locked: bool) {
     section(ui, "Transitions", now.iter().any(|t| t.is_some()), false, |ui| {
         ui.add_enabled_ui(!locked, |ui| {
             for (start, label, tr) in [(true, "Start", &now[0]), (false, "End", &now[1])] {
-                row(ui, label, |ui| {
-                    let shown = tr.as_ref().map_or("None", |t| if sound { "Fade" } else { catalog::transition(&t.kind).map_or(t.kind.as_str(), |s| s.name) });
-                    egui::ComboBox::from_id_salt(("transition", id, start)).selected_text(shown).show_ui(ui, |ui| {
-                        if ui.selectable_label(tr.is_none(), "None").clicked() {
-                            change = Some((start, None));
-                        }
-                        for s in catalog::TRANSITIONS.iter().take(if sound { 1 } else { usize::MAX }) {
-                            if ui.selectable_label(tr.as_ref().is_some_and(|t| t.kind == s.id), if sound { "Fade" } else { s.name }).clicked() {
-                                let duration = tr.as_ref().map_or(fps.round() as Frame, |t| t.duration).max(1);
-                                change = Some((start, Some(Transition { kind: s.id.into(), duration, params: s.defaults() })));
-                            }
-                        }
-                    });
-                    if let Some(t) = tr {
-                        let mut secs = t.duration as f32 / fps;
-                        if ui.add(DragValue::new(&mut secs).speed(0.02).range(1.0 / fps..=30.0).max_decimals(2).suffix(" s")).changed() {
-                            change = Some((start, Some(Transition { duration: ((secs * fps).round() as Frame).max(1), ..t.clone() })));
-                        }
-                    }
-                });
-                // The transition's own settings.
-                let Some((t, spec)) = tr.as_ref().filter(|_| !sound).and_then(|t| Some((t, catalog::transition(&t.kind)?))) else { continue };
-                for (i, ps) in spec.params.iter().enumerate() {
-                    let mut v = t.params.get(i).copied().unwrap_or(ps.default);
-                    let old = v;
-                    row(ui, ps.name, |ui| match ps.kind {
-                        catalog::Kind::Choice(opts) => {
-                            let k = (v.round().max(0.0) as usize).min(opts.len() - 1);
-                            egui::ComboBox::from_id_salt(("transition_param", id, start, i)).selected_text(opts[k]).show_ui(ui, |ui| {
-                                for (j, o) in opts.iter().enumerate() {
-                                    ui.selectable_value(&mut v, j as f32, *o);
-                                }
-                            });
-                        }
-                        _ => {
-                            ui.add(DragValue::new(&mut v).speed(0.5).range(ps.min..=ps.max).max_decimals(1).suffix(format!(" {}", ps.unit)));
-                        }
-                    });
-                    if v != old {
-                        let mut n = t.clone();
-                        n.params = spec.defaults().iter().enumerate().map(|(j, d)| t.params.get(j).copied().unwrap_or(*d)).collect();
-                        n.params[i] = v;
-                        change = Some((start, Some(n)));
-                    }
-                }
+                change = transition_rows(ui, label, (id, start), tr.as_ref(), sound, fps).map(|t| (start, t)).or(change.take());
             }
         });
     });
@@ -346,6 +319,103 @@ fn transitions(ui: &mut egui::Ui, ed: &mut Editor, id: Id, locked: bool) {
         let key = egui::Id::unique(("transition", id, start)).value();
         ed.change_transition(id, start, tr, Some(key));
     }
+}
+
+/// The transition picked on the timeline, by itself.
+pub fn transition_panel(ui: &mut egui::Ui, ed: &mut Editor, id: Id, start: bool) {
+    let Some((track, c)) = ed.seq().find_clip(id) else { return };
+    let Some(tr) = halos_core::ops::transition_of(track, id, start).cloned() else { return };
+    let (sound, locked) = (track.kind == TrackKind::Audio, track.locked);
+    // A fade or wipe between two halves of one shot changes nothing to see.
+    let unseen = !sound && start && matches!(tr.kind.as_str(), "cross_dissolve" | "wipe" | "clock_wipe") && track.before(id).is_some_and(|p| c.continues(p));
+    let fps = ed.seq().rate.as_f64() as f32;
+    ui.add_space(4.0);
+    ui.label(RichText::new(format!("{}  Transition", egui_phosphor::regular::INTERSECT)).strong());
+    ui.separator();
+    let mut change = None;
+    let mut delete = false;
+    ui.add_enabled_ui(!locked, |ui| {
+        change = transition_rows(ui, "Type", (id, start), Some(&tr), sound, fps);
+        ui.add_space(4.0);
+        delete = ui.button("Delete").clicked();
+    });
+    if unseen {
+        ui.add_space(4.0);
+        let text = "Both sides of this cut show the same moment, so this one can't be seen. Trim a side, or pick Dip, Push, Zoom or Blur.";
+        ui.label(RichText::new(text).size(11.0).color(theme::TEXT_DIM));
+    }
+    if delete {
+        ed.delete_selected(false);
+    } else if let Some(tr) = change {
+        let key = egui::Id::unique(("transition", id, start)).value();
+        ed.change_transition(id, start, tr, Some(key));
+    }
+}
+
+/// A transition's kind, length, speed and own settings. Returns it changed (`None` in it:
+/// taken away).
+fn transition_rows(ui: &mut egui::Ui, label: &str, salt: (Id, bool), tr: Option<&Transition>, sound: bool, fps: f32) -> Option<Option<Transition>> {
+    use halos_effects::catalog;
+    let mut change = None;
+    row(ui, label, |ui| {
+        let shown = tr.map_or("None", |t| if sound { "Fade" } else { catalog::transition(&t.kind).map_or(t.kind.as_str(), |s| s.name) });
+        egui::ComboBox::from_id_salt(("transition", salt)).selected_text(shown).show_ui(ui, |ui| {
+            if ui.selectable_label(tr.is_none(), "None").clicked() {
+                change = Some(None);
+            }
+            for s in catalog::TRANSITIONS.iter().take(if sound { 1 } else { usize::MAX }) {
+                if ui.selectable_label(tr.is_some_and(|t| t.kind == s.id), if sound { "Fade" } else { s.name }).clicked() {
+                    let duration = tr.map_or(fps.round() as Frame, |t| t.duration).max(1);
+                    change = Some(Some(Transition { kind: s.id.into(), duration, params: s.defaults(), pace: tr.map_or_else(Default::default, |t| t.pace) }));
+                }
+            }
+        });
+    });
+    let Some(t) = tr else { return change };
+    row(ui, "Length", |ui| {
+        let mut secs = t.duration as f32 / fps;
+        if ui.add(DragValue::new(&mut secs).speed(0.02).range(1.0 / fps..=30.0).max_decimals(2).suffix(" s")).changed() {
+            change = Some(Some(Transition { duration: ((secs * fps).round() as Frame).max(1), ..t.clone() }));
+        }
+    });
+    if sound {
+        return change;
+    }
+    row(ui, "Speed", |ui| {
+        egui::ComboBox::from_id_salt(("transition_pace", salt)).selected_text(t.pace.label()).show_ui(ui, |ui| {
+            for p in halos_core::Pace::ALL {
+                if ui.selectable_label(t.pace == p, p.label()).clicked() {
+                    change = Some(Some(Transition { pace: p, ..t.clone() }));
+                }
+            }
+        });
+    });
+    // The transition's own settings.
+    let Some(spec) = catalog::transition(&t.kind) else { return change };
+    for (i, ps) in spec.params.iter().enumerate() {
+        let mut v = t.params.get(i).copied().unwrap_or(ps.default);
+        let old = v;
+        row(ui, ps.name, |ui| match ps.kind {
+            catalog::Kind::Choice(opts) => {
+                let k = (v.round().max(0.0) as usize).min(opts.len() - 1);
+                egui::ComboBox::from_id_salt(("transition_param", salt, i)).selected_text(opts[k]).show_ui(ui, |ui| {
+                    for (j, o) in opts.iter().enumerate() {
+                        ui.selectable_value(&mut v, j as f32, *o);
+                    }
+                });
+            }
+            _ => {
+                ui.add(DragValue::new(&mut v).speed(0.5).range(ps.min..=ps.max).max_decimals(1).suffix(format!(" {}", ps.unit)));
+            }
+        });
+        if v != old {
+            let mut n = t.clone();
+            n.params = spec.defaults().iter().enumerate().map(|(j, d)| t.params.get(j).copied().unwrap_or(*d)).collect();
+            n.params[i] = v;
+            change = Some(Some(n));
+        }
+    }
+    change
 }
 
 #[cfg(test)]

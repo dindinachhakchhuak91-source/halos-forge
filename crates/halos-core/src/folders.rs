@@ -122,22 +122,15 @@ impl Project {
         Ok(to)
     }
 
-    /// Deletes a folder and its subfolders. Media inside is kept and moved up to the
-    /// deleted folder's parent. Returns how many media items were moved.
+    /// Deletes a folder with its subfolders and the media in them. Returns how many media
+    /// items went. Like [`Project::delete_media`], take them out of what uses them first.
     pub fn delete_folder(&mut self, path: &str) -> Result<usize, FolderError> {
         if path.is_empty() || !self.has_folder(path) {
             return Err(FolderError::NoSuchFolder);
         }
-        let up = parent(path).to_string();
+        let inside = self.media_within(path);
         self.bins.retain(|b| !is_within(b, path));
-        let mut moved = 0;
-        for m in &mut self.media {
-            if is_within(&m.bin, path) && !m.bin.is_empty() {
-                m.bin = up.clone();
-                moved += 1;
-            }
-        }
-        Ok(moved)
+        Ok(self.delete_media(&inside))
     }
 
     /// Puts a media item into a folder.
@@ -230,16 +223,21 @@ mod tests {
     }
 
     #[test]
-    fn delete_keeps_media() {
+    fn delete_takes_what_is_inside() {
         let mut p = project();
         p.add_folder("", "A").unwrap();
         p.add_folder("A", "B").unwrap();
         let m = MediaItem::new("x.wav", "x.wav", MediaKind::Audio, "A/B");
         let id = m.id;
         p.media.push(m);
+        // Not in it, though the name begins the same.
+        p.add_folder("", "AB").unwrap();
+        p.media.push(MediaItem::new("y.wav", "y.wav", MediaKind::Audio, "AB"));
+        p.media.push(MediaItem::new("z.wav", "z.wav", MediaKind::Audio, ""));
         assert_eq!(p.delete_folder("A").unwrap(), 1);
-        assert!(p.bins.is_empty());
-        assert_eq!(p.media(id).unwrap().bin, "", "media moves up to the root");
+        assert_eq!(p.bins, ["AB"]);
+        assert!(p.media(id).is_none() && p.media.len() == 2);
+        assert_eq!(p.delete_folder(""), Err(FolderError::NoSuchFolder));
     }
 
     #[test]

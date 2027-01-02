@@ -99,6 +99,9 @@ impl Drop for Reader {
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct ReaderKey {
     path: Arc<str>,
+    /// Who reads: two places of one file shown at once (in a transition) each need a
+    /// process of their own, or they would restart it in turns.
+    stream: u128,
     w: u32,
     h: u32,
     rate: (i64, i64),
@@ -107,6 +110,8 @@ struct ReaderKey {
 /// How far ahead a running reader may skip instead of restarting (in frames).
 const SKIP_AHEAD: i64 = 48;
 const MAX_READERS: usize = 12;
+/// A reader of the same file that stood still this long makes room for a new one.
+const PASSED: Duration = Duration::from_millis(2500);
 /// Pictures kept at their full size, to show them larger or smaller without reading the
 /// file again. The newest one is kept whatever its size (20 megapixels are 76 MB).
 const STILLS_BYTES: usize = 96 << 20;
@@ -190,6 +195,12 @@ impl Decoder {
     /// Frame `index` (counted at `rate`, i.e. time = index / rate) of a video, scaled to
     /// `w`×`h`. Past the end of the video the last frame is returned.
     pub fn video_frame(&self, path: &str, rate: (i64, i64), index: i64, w: u32, h: u32) -> Option<Arc<RgbaFrame>> {
+        self.stream_frame(0, path, rate, index, w, h)
+    }
+
+    /// Like [`Decoder::video_frame`], for one of several places of a file read at the same
+    /// time: each `stream` reads on by itself.
+    pub fn stream_frame(&self, stream: u128, path: &str, rate: (i64, i64), index: i64, w: u32, h: u32) -> Option<Arc<RgbaFrame>> {
         let (w, h) = (w.max(2) & !1, h.max(2) & !1);
         let index = index.max(0);
         let pkey: Arc<str> = path.into();
@@ -197,9 +208,12 @@ impl Decoder {
         if let Some(f) = self.cache.lock().unwrap().get(&key) {
             return Some(f);
         }
-        let rkey = ReaderKey { path: pkey, w, h, rate };
+        let rkey = ReaderKey { path: pkey, stream, w, h, rate };
         let slot = {
             let mut readers = self.readers.lock().unwrap();
+            if !readers.contains_key(&rkey) {
+                readers.retain(|k, r| k.path != rkey.path || r.try_lock().map_or(true, |g| g.as_ref().is_some_and(|r| r.used.elapsed() < PASSED)));
+            }
             if readers.len() >= MAX_READERS && !readers.contains_key(&rkey) {
                 // Close the reader that was used longest ago (if it isn't busy).
                 let oldest = readers
@@ -283,7 +297,9 @@ impl Decoder {
 }
 
 fn spawn(path: &str, rate: (i64, i64), index: i64, w: u32, h: u32) -> Option<Reader> {
-    let t = index as f64 * rate.1 as f64 / rate.0 as f64;
+    // A little early: a file's times are rounded (MKV: to 1/1000 s), and a frame that
+    // begins just before the time asked for would be left out.
+    let t = (index as f64 - 0.25).max(0.0) * rate.1 as f64 / rate.0 as f64;
     let vf = format!("fps={}/{},scale={w}:{h}:flags=bilinear,format=rgba", rate.0, rate.1);
     let mut child = ffmpeg::command("ffmpeg")
         .args(["-v", "error", "-nostdin", "-ss", &format!("{t:.6}"), "-i", &crate::packed::ffmpeg_input(path), "-an", "-sn", "-vf", &vf, "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
@@ -451,6 +467,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn two_places_of_a_file_read_side_by_side() {
+        if !ffmpeg::available() {
+            return;
+        }
+        let video = format!("{}/../../samples/Color_Bars.mp4", env!("CARGO_MANIFEST_DIR"));
+        let d = Decoder::new(&SharedCache::new(64 << 20));
+        let next = |stream: u128| {
+            let r = d.readers.lock().unwrap();
+            let r = r.iter().find(|(k, _)| k.stream == stream).expect("open").1.clone();
+            let g = r.lock().unwrap();
+            let g = g.as_ref().unwrap();
+            (g.child.id(), g.next)
+        };
+        let get = |stream: u128, i: i64| d.stream_frame(stream, &video, (30, 1), i, 64, 36).unwrap();
+        (get(1, 5), get(2, 70));
+        let (a, b) = (next(1), next(2));
+        for i in 1..20 {
+            (get(1, 5 + i), get(2, 70 + i));
+        }
+        assert_eq!((next(1), next(2)), ((a.0, a.1 + 19), (b.0, b.1 + 19)), "neither restarted");
+    }
+
+    #[test]
     fn unused_pictures_and_readers_are_let_go() {
         let dir = std::env::temp_dir().join(format!("halos-stills-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -469,8 +508,11 @@ mod tests {
             let first = d.video_frame(&video, (30, 1), 10, 64, 36).unwrap();
             d.close_unused(Duration::from_secs(60));
             assert_eq!(d.holds().0, 1, "in use a moment ago");
+            // (Files of their own: readers of one file make room for each other on a slow computer.)
             for w in [32, 48, 80, 96] {
-                d.video_frame(&video, (30, 1), 10, w, 36).unwrap();
+                let copy = dir.join(format!("{w}.mp4"));
+                std::fs::copy(&video, &copy).unwrap();
+                d.video_frame(&copy.to_string_lossy(), (30, 1), 10, w, 36).unwrap();
             }
             d.close_beyond(2, Duration::from_secs(60));
             assert_eq!(d.holds().0, 5, "all used a moment ago");

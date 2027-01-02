@@ -60,7 +60,7 @@ pub struct Compositor {
 
 /// Effects that need no GPU pass: they change the clip's placement or outline.
 fn is_vector(kind: &str) -> bool {
-    matches!(kind, halos_core::SHAPE_MORPH | halos_core::DROP_SHADOW | "transform" | "camera_shake") || kind.starts_with("audio_") || !halos_effects::catalog::is_ready(kind)
+    matches!(kind, halos_core::SHAPE_MORPH | halos_core::DROP_SHADOW | halos_core::SMOOTH_SLOWMO | "transform" | "camera_shake") || kind.starts_with("audio_") || !halos_effects::catalog::is_ready(kind)
 }
 
 fn clip_needs_gpu(c: &Clip) -> bool {
@@ -132,7 +132,7 @@ fn steps(c: &Clip, rel: f32) -> Vec<Step> {
             gain: k.gain,
         }));
     }
-    let special = ["transform_motion_blur", "frame_blend", "blend_mode"];
+    let special = ["transform_motion_blur", "frame_blend", "blend_mode", halos_core::SMOOTH_SLOWMO];
     out.extend(c.effects.iter().filter(|e| e.enabled && !special.contains(&e.kind.as_str())).map(|e| Step { id: e.kind.clone(), v: values(e, rel), text: e.text.clone() }));
     out
 }
@@ -395,7 +395,8 @@ impl Job<'_> {
         // A map Halos made begins where the clip did. Outside it, its first or last frame stays.
         let source_in = c.source_in - self.ed.seq().rate.seconds_to_frames(map.start);
         // An id of its own, so its frames don't take the place of the clip's.
-        let twin = Clip { id: c.id.variant(0x4c49_4748), source: ClipSource::Media(map.media), source_in, effects: Vec::new(), ..c.clone() };
+        let mut twin = Clip { id: c.id.variant(0x4c49_4748), source: ClipSource::Media(map.media), source_in, effects: Vec::new(), ..c.clone() };
+        twin.set_smooth(c.smooth());
         Some(self.draw(&twin, View { rel, alpha: Some(1.0), shadow: false, source_offset: 0 }).1)
     }
 
@@ -608,11 +609,63 @@ mod tests {
     }
 
     #[test]
+    fn smooth_slow_motion_reaches_the_picture() {
+        if !halos_media::ffmpeg::available() {
+            return;
+        }
+        let Some(mut r) = rig() else { return };
+        let mut m = MediaItem::new("zoom.mp4", format!("{}/../../samples/Mandelbrot_Zoom.mp4", env!("CARGO_MANIFEST_DIR")), halos_core::MediaKind::Video, "");
+        (m.width, m.height, m.fps, m.duration_secs) = (1920, 1080, 30.0, Some(8.0));
+        let mut c = Clip::new("zoom", ClipSource::Media(m.id), 0, 80);
+        (c.source_in, c.speed) = (100, 25.0);
+        r.ed.project.media.push(m);
+        let id = r.add(0, c);
+        // Five frames of the sequence: one frame of the video goes by in four.
+        let run = |r: &mut Rig, name: &str| -> Vec<Vec<[i32; 3]>> {
+            (8..13)
+                .map(|at| {
+                    for _ in 0..400 {
+                        let px = r.shot(at, &format!("{name}_{at}"));
+                        if r.ed.picture_settled() {
+                            return (0..H).step_by(3).flat_map(|y| (0..W).step_by(3).map(move |x| (x, y))).map(|(x, y)| px(x, y)).collect();
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    panic!("{name}: frame {at} never came");
+                })
+                .collect()
+        };
+        let differs = |a: &[[i32; 3]], b: &[[i32; 3]]| a.iter().zip(b).map(|(a, b)| (0..3).map(|c| (a[c] - b[c]).abs()).sum::<i32>()).sum::<i32>() as f32 / a.len() as f32;
+        let plain = run(&mut r, "slow_plain");
+        let step = differs(&plain[0], &plain[4]);
+        assert!(step > 3.0 && (1..4).all(|k| plain[k] == plain[0]), "three repeats, then a jump of {step}");
+        r.change(id, |c| c.set_smooth(Some(halos_core::Smooth::Motion)));
+        let smooth = run(&mut r, "slow_smooth");
+        assert!(r.ed.gpu.as_ref().unwrap().borrow().outs[0].pic.is_none(), "no compositor needed");
+        assert_eq!(smooth[0], plain[0], "the video's own frames stay");
+        for k in 1..5 {
+            let d = differs(&smooth[k - 1], &smooth[k]);
+            assert!(d > step * 0.1 && d < step * 0.8, "frame {k} moves by {d} of {step}");
+        }
+        // The Inspector has the setting.
+        r.ed.selection = vec![id];
+        let ed = &mut r.ed;
+        let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(320.0, 2400.0));
+        let mut text = String::new();
+        for _ in 0..2 {
+            let mut out = r.ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| crate::panels::inspector::clip_effects(ui, ed));
+            out.textures_delta.clear();
+            text = out.shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(format!("{}\n", t.galley.text())) } else { None }).collect();
+        }
+        assert!(text.contains("Smooth Slow-Mo") && text.contains("Motion") && !text.contains("below 100 % to see"), "{text}");
+    }
+
+    #[test]
     fn transitions_reach_the_picture() {
         let Some(mut r) = rig() else { return };
         let a = r.add(0, solid([255, 0, 0, 255], 0));
         r.add(0, solid([0, 0, 255, 255], 60));
-        let tr = |k: &str, d| Some(Transition { kind: k.into(), duration: d, params: vec![] });
+        let tr = |k: &str, d| Some(Transition { kind: k.into(), duration: d, params: vec![], pace: Default::default() });
         let e = ops::set_transition(r.ed.seq(), a, false, tr("cross_dissolve", 21)).unwrap();
         r.ed.edit(e);
         let p = r.shot(60, "dissolve")(240, 135);
@@ -750,13 +803,15 @@ mod tests {
             c.effects[0].text = text;
         });
         let look = |r: &mut Rig, at: Frame| {
-            let mut last = 0;
-            // Until the map is decoded.
-            for _ in 0..40 {
-                last = r.shot(at, "made_map")(300, 135)[0];
+            // Until the map is decoded, however busy the computer is.
+            for _ in 0..1200 {
+                let red = r.shot(at, "made_map")(300, 135)[0];
+                if r.ed.picture_settled() {
+                    return red;
+                }
                 std::thread::sleep(std::time::Duration::from_millis(25));
             }
-            last
+            panic!("the map never came at {at}");
         };
         let (early, late) = (look(&mut r, 5), look(&mut r, 5 + fps as Frame));
         assert!(early > late + 40, "the map's own first second comes first: {early} {late}");

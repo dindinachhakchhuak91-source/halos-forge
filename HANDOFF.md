@@ -18,7 +18,7 @@ done most recently and why, what is unfinished, and what the owner expects.
 - **GitHub builds the installer** (`.github/workflows/build.yml`): on every push to `master` it runs
   the tests, builds `setup.exe`, and installs and uninstalls it (`installer/check.ps1`). To release,
   raise the version in `Cargo.toml` and `installer/Setup.cs` (the build stops if they differ) and
-  push a tag with that number (`v0.1.5`): it prepares a **draft** release, which the owner
+  push a tag with that number (`v0.1.6`): it prepares a **draft** release, which the owner
   publishes. `setup.exe` is not code-signed yet, but works when it is. The plan is SignPath Foundation (free, but asks for a project with some reputation).
 - **All tests pass**: `cargo test --workspace` (see §2 for counts).
 
@@ -165,7 +165,7 @@ From `AGENTS.md`: a feature isn't finished until an AI can use it.
 4. If it changes what an AI should know up front, update `INSTRUCTIONS` in `tools.rs` and
    the table in `AI.md`.
 
-There are **140 tools** today (list in `AI.md`).
+There are **144 tools** today (list in `AI.md`).
 
 ---
 
@@ -191,7 +191,7 @@ There are **140 tools** today (list in `AI.md`).
 ```
 crates/
   halos-core/     Model, edits/undo, keyframes & curves, shapes/masks, fonts, .hls packing. No UI.
-  halos-media/    ffmpeg discovery, probe, decode to RGBA, packed-media input, motion analysis
+  halos-media/    ffmpeg discovery, probe, decode to RGBA, packed-media input, motion analysis, smooth slow motion (`smooth.rs`)
   halos-effects/  Effect & transition catalog + CPU reference implementations
   halos-audio/    Video edit: what is heard when (plan), block decode cache, mixer, cpal output (feature "output").
                   Audio Edit: the whole sound engine (see §6, Audio Edit)
@@ -618,6 +618,85 @@ after the Relight feature of the EzFrames After Effects plug-in.
   `halos-normals`' own. With the model there, by hand: `cargo run -p halos-normals --example map`.
 - Not done: dragging the light on the picture (it is set with Light X / Light Y), more than one
   light per effect (add the effect again for another).
+
+### 6.16 Smooth slow motion (2027-01-02)
+
+A slowed clip repeated frames (`canvas.rs` took `source_time(..).floor()`), so it stuttered. The
+**Smooth Slow-Mo** effect (`smooth_slowmo`, Effects list, Time) makes the pictures in between.
+
+- **Setting**: one effect with one param (Motion / Blend), read and written through
+  `Clip::smooth` / `Clip::set_smooth`. Inspector, Speed: the Smooth list; a clip's menu, Speed:
+  Smooth Slow-Mo; or the Effects list. AI: `set_speed` with `smooth`.
+- **How** (`halos-media/src/smooth.rs`, on the processor, no AI model or download): dense inverse
+  search optical flow both ways on a copy at most 512 px wide, smoothed along edges; carried to
+  the moment wanted; both frames are pulled there and mixed, and what only one frame shows comes
+  from that one. Detail that stands still (logos, captions) is pinned. Where neither frame can be
+  followed (`DOUBT`) it eases into a fade there.
+- **Live, nothing prepared**: the preview worker and the export ask `Smoother` for a frame and a
+  part (`Want::between`). One pair's motion serves all its in-between pictures; the last 2 pairs
+  are kept (1 above 16 MB a frame) and dropped when idle. So there is no progress bar or cache file.
+- **Frames are the video's own** (`Clip::between_frames`, `FrameRate::of_video`): 60 fps video at
+  50 % in a 30 fps sequence shows its real frames. Repeated frames (24 stored as 30) are skipped.
+- **Cuts inside a clip**: when the motion fits badly *and* the picture jumps 2.4 times more than
+  just before, the nearer frame shows. Tuned on a fast game trailer; fast action isn't a cut.
+- **Cuts of the clip**: `Clip::source_part` keeps the part of a source frame where a slowed clip
+  was split or trimmed, so the movement runs on (playback, sound and export).
+- **Decoder fix**: after a jump, files with times rounded to 1/1000 s (MKV, WebM) came one frame
+  late; `decode.rs` now starts a quarter of a frame early.
+- **Measured** (every other frame left out, made again, compared): see `cargo run --release -p
+  halos-media --example smooth -- <video> <start s> <frames>`. Higher is
+  better. Walking, 1080p, 12 to 24 fps: repeated frame 27.8 dB, fade 30.8, this 38.7. A very fast
+  game trailer: 21.6, 23.7, 25.3 (480 px wide). Cost at 1080p on the development PC: about 36 ms
+  for each pair of frames and 34 ms for each new picture.
+- Limits: very fast or tangled movement (limbs crossing, sprays, big flashes) can warp or fade;
+  slower than about 10 % shows it more. Sound isn't touched.
+
+### 6.17 Cuts, transitions and resizing on the picture (2027-01-02)
+
+- **No blink at cuts** (`preview.rs`): each clip has its own picture slot, which was empty when the
+  playhead reached it. A clip that carries on from the one before (`Clip::continues`: a split)
+  now begins with that one's picture (`Start::from`); any other clip's first picture is made up to
+  two seconds ahead on a thread of its own (`Frames::prepare`, only while playing), and if that
+  is late the picture before it stays on.
+- **Transitions within one file**: both sides shared one FFmpeg and restarted it in turns, every
+  frame. Readers now belong to a `stream` (`Decoder::stream_frame`); halves of a split share one.
+- **Sound**: clip times are exact (they were rounded to 1/1000 s, up to half a millisecond off at
+  each cut), and a transition between two halves of one sound no longer swells.
+- **Transitions are things on the timeline**: click one (upper part of the clips) for its Inspector
+  panel (type, length, speed, settings), pull its ends, right-click, or Del.
+  `Editor::picked_transition`. `Transition::pace` is its speed: steady, smooth, fast start / end.
+  The panel says so when a dissolve or wipe can't be seen (both sides show the same moment).
+  AI: `set_transition` with `speed`; what is left out stays.
+- **Resize on the picture** (`canvas.rs`, `Handle`, `resized`): pull a selected shape's outline or
+  corners (Shift keeps proportions); corners scale video, pictures and text. Not for a shape with
+  Shape Morph on. AI: `update_clip` with the shape's `style.width` / `height`.
+
+### 6.18 Rotoscope (2027-01-02)
+
+A tool in the Tray (R): draw roughly around somebody, press Track, and the outline fits itself to
+them and follows them through the clip. It stays adjustable by hand in every frame.
+
+- **The outline** is `halos_core::roto` and hangs on a mask (`Mask.roto`), so blending, effects,
+  export and "Invert" work as for any mask. It is kept **by source frame** (at the sequence's
+  rate): cuts, trims, speed and reverse stay in step. `Roto::at(source time)` blends between
+  frames by circle.
+- **Circles** (`Dot`: id, place, softness). `follow` puts more of them where the shape has detail
+  and keeps a circle's id on the same part of the body from frame to frame; `steady` calms what
+  shimmers. A correction (`shift`, `soften`, `insert`, `remove`, `redraw`) reaches neighboring
+  frames, less and less, and marks the frame `hand`: following again never overwrites those.
+- **The engine** is the crate `halos-roto`: EfficientTAM-Ti at 512 px (Apache 2.0, five ONNX
+  graphs, 77 MB from huggingface.co/egordm) on ONNX Runtime, **processor only** with 4 threads
+  (more were slower; DirectML gave empty masks). `edge.rs` moves the coarse mask to the true edge
+  in the picture; `track.rs` holds the memory (5 pictures); `install.rs` has the pinned files
+  (`%LOCALAPPDATA%/Halos/Rotoscope`; the runtime is shared with Advance Lighting). It downloads
+  only when the user says so: the button names the size, the AI tool needs `download:true`.
+- It runs as a **program of its own** (`--follow-outline <job>`, answered by `halos` and
+  `halos-mcp`), one line per picture, so memory is given back and a crash can't take the editor.
+- **In the app**: `panels/roto.rs` (drawing, circles, bar, progress window, Inspector section).
+  While the tool is in hand the whole picture is shown, dimmed outside. The work goes through
+  `roto_tools::begin`, the same as the AI tool.
+- Limits: softness is per circle, not hair by hair; about half a second to a second per frame (0.64 s measured on an i5-12450H).
+- By hand: `cargo run -p halos-roto --example try <job json> <folder>` draws what it finds.
 
 ## 7. Earlier history (before 2026-12-14), short
 

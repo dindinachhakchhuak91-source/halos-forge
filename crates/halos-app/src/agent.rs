@@ -224,9 +224,10 @@ impl Agents {
             }
             // What takes a while is worked on beside the app, which goes on as always.
             let light = req.tool == halos_agent::light_tools::NAME;
-            let result = if light || sound_tools::is(&req.tool) {
+            let roto = req.tool == halos_agent::roto_tools::NAME;
+            let result = if light || roto || sound_tools::is(&req.tool) {
                 let host = &mut Live { ed, ctx };
-                match if light { tools::open_sequence_for(host, &req.tool); halos_agent::light_tools::begin(host, &req.args) } else { sound_tools::begin(host, &req.tool, &req.args) } {
+                match if light || roto { tools::open_sequence_for(host, &req.tool); if light { halos_agent::light_tools::begin(host, &req.args) } else { halos_agent::roto_tools::begin_later(host, &req.args) } } else { sound_tools::begin(host, &req.tool, &req.args) } {
                     Ok(sound_tools::Answer::Now(v)) => Ok(v),
                     Ok(sound_tools::Answer::Later(s)) => {
                         let (tx, done) = channel();

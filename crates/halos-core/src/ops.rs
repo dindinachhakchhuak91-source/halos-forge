@@ -2,7 +2,7 @@
 //! works out one [`Edit`] (so one undo step), shared by the app and the AI tools.
 
 use crate::edit::{Edit, EditError, apply};
-use crate::model::{Clip, ClipSource, Id, Sequence, Track, TrackKind, Transition};
+use crate::model::{Clip, ClipSource, Id, Sequence, Smooth, Track, TrackKind, Transition};
 use crate::time::Frame;
 
 /// A clip on the clipboard: where it was, so pasting keeps the layout.
@@ -168,6 +168,11 @@ pub fn adjustment_layer(seq: &Sequence, start: Frame, duration: Frame) -> (Edit,
 /// Plays a clip (and its linked sound or picture) at `speed` percent: it gets shorter or
 /// longer, and later clips on its tracks move to keep their gaps.
 pub fn set_speed(seq: &Sequence, clip: Id, speed: f32, reverse: bool) -> Result<Edit, EditError> {
+    retime(seq, clip, speed, reverse, None)
+}
+
+/// [`set_speed`], and Smooth Slow-Mo for the clip (`Some(None)` removes it) in the same step.
+pub fn retime(seq: &Sequence, clip: Id, speed: f32, reverse: bool, smooth: Option<Option<Smooth>>) -> Result<Edit, EditError> {
     if !(1.0..=10_000.0).contains(&speed) {
         return Err(EditError::OutOfRange);
     }
@@ -179,6 +184,9 @@ pub fn set_speed(seq: &Sequence, clip: Id, speed: f32, reverse: bool) -> Result<
         c.speed = speed;
         c.reverse = reverse;
         c.scale_keys(c.duration as f64 / old as f64);
+        if let Some(how) = smooth.filter(|_| c.id == clip) {
+            c.set_smooth(how);
+        }
         let shift = c.duration - old;
         for o in tracks[ti].clips[ci + 1..].iter_mut().filter(|o| o.start >= old_end) {
             o.start += shift;
@@ -201,7 +209,8 @@ pub fn freeze_frame(seq: &Sequence, clip: Id, at: Frame, hold: Frame) -> Result<
     let rel = (at - c.start) as f32;
     still.id = Id::new();
     still.name = format!("{} (still)", c.name);
-    still.source_in = c.source_time(at as f64).floor().max(0.0) as Frame;
+    let shown = c.source_time(at as f64).max(0.0);
+    (still.source_in, still.source_part) = (shown.floor() as Frame, shown.fract() as f32);
     still.freeze = true;
     still.speed = 100.0;
     still.reverse = false;
@@ -290,6 +299,48 @@ mod tests {
     }
 
     #[test]
+    fn smooth_slow_motion_runs_on_through_cuts() {
+        let (mut s, v, a, _) = seq();
+        let e = retime(&s, v, 30.0, false, Some(Some(Smooth::Motion))).unwrap();
+        run(&mut s, e);
+        assert_eq!(s.find_clip(v).unwrap().1.smooth(), Some(Smooth::Motion));
+        assert!(s.find_clip(a).unwrap().1.effects.is_empty(), "only the picture");
+        for reverse in [false, true] {
+            let mut s = s.clone();
+            s.tracks[0].clips[0].reverse = reverse;
+            let whole = s.find_clip(v).unwrap().1.clone();
+            // Cut twice, and the last part's start dragged in: each moment shows the same.
+            for at in [17, 45] {
+                let clip = s.tracks[0].clips.iter().find(|c| c.contains(at)).unwrap().id;
+                apply(&mut s, &Edit::Split { clip, at }).unwrap();
+            }
+            let last = s.tracks[0].clips[2].clone();
+            apply(&mut s, &Edit::Trim { clip: last.id, new_start: 52, new_end: last.end() - 5 }).unwrap();
+            for c in &s.tracks[0].clips[..3] {
+                for t in c.start..c.end() {
+                    let (x, y) = (c.source_time(t as f64), whole.source_time(t as f64));
+                    assert!((x - y).abs() < 1e-3, "{reverse} {t}: {x} {y}");
+                }
+            }
+            // A still holds the picture shown there, in-between or not.
+            let (e, id) = freeze_frame(&s, s.tracks[0].clips[1].id, 20, 10).unwrap();
+            run(&mut s, e);
+            let still = s.find_clip(id).unwrap().1;
+            assert!((still.source_time(25.0) - whole.source_time(20.0)).abs() < 1e-3);
+            assert!(still.between_frames(still.source_time(25.0), s.rate, 30.0).is_some());
+        }
+        // Frames are counted as the video has them: 60 a second at half speed need none made.
+        let c = s.find_clip(v).unwrap().1;
+        let at = |x, fps| c.between_frames(x, FrameRate::FPS_30, fps).map(|(_, r, i, p)| (r.num, i, p)).unwrap();
+        assert_eq!(at(10.5, 30.0), (30, 10, 0.5));
+        assert_eq!(at(10.5, 60.0), (60, 21, 0.0));
+        assert_eq!(at(10.0, 23.976), (24000, 7, 0.992));
+        let e = set_speed(&s, v, 100.0, false).unwrap();
+        run(&mut s, e);
+        assert!(s.find_clip(v).unwrap().1.between_frames(3.5, s.rate, 30.0).is_none(), "nothing to do at normal speed");
+    }
+
+    #[test]
     fn speed_retimes_linked_clips_and_ripples() {
         let (mut s, v, a, b) = seq();
         s.tracks[0].clips[0].transform.scale.keys = vec![crate::Keyframe { at: 50, value: 1.0, ease: Default::default() }];
@@ -329,7 +380,7 @@ mod tests {
     fn one_transition_per_cut() {
         let (mut s, v, _, b) = seq();
         s.tracks[0].clips[1].start = 110;
-        let tr = |k: &str| Some(Transition { kind: k.into(), duration: 20, params: vec![] });
+        let tr = |k: &str| Some(Transition { kind: k.into(), duration: 20, params: vec![], pace: Default::default() });
         for (clip, start, kind) in [(v, false, "wipe"), (b, true, "push")] {
             let e = set_transition(&s, clip, start, tr(kind)).unwrap();
             run(&mut s, e);

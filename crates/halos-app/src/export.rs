@@ -453,10 +453,10 @@ mod tests {
         let pt = &parts[0];
         assert!((pt.source_secs - 1.5).abs() < 1e-9, "{}", pt.source_secs);
         assert!((pt.secs - 2.0).abs() < 1e-9);
-        assert_eq!(pt.delay_ms, 0);
+        assert_eq!(pt.delay_ms, 0.0);
         assert_eq!(pt.volume_db, -6.0);
         // From the start: delayed by a second.
-        assert_eq!(audio_parts(seq, &p.media, 0, 300)[0].delay_ms, 1000);
+        assert_eq!(audio_parts(seq, &p.media, 0, 300)[0].delay_ms, 1000.0);
         // Out of range: nothing.
         assert!(audio_parts(seq, &p.media, 200, 300).is_empty());
         // A muted (disabled) track is skipped.

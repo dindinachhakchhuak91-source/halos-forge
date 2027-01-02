@@ -91,11 +91,13 @@ impl Host for Session {
     }
     fn undo(&mut self) -> bool {
         let ok = self.history.undo(&mut self.project.sequences[self.seq]);
+        self.project.restore_used_media();
         self.dirty |= ok;
         ok
     }
     fn redo(&mut self) -> bool {
         let ok = self.history.redo(&mut self.project.sequences[self.seq]);
+        self.project.restore_used_media();
         self.dirty |= ok;
         ok
     }

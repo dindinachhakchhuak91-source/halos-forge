@@ -154,7 +154,12 @@ fn main() {
     }
     // Or to make one normal map for Advance Lighting, which a graphics driver may not survive.
     let mut args = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned());
-    if args.next().is_some_and(|a| a == halos_normals::MAKE) {
+    let what = args.next();
+    if what.as_deref() == Some(halos_roto::FOLLOW) {
+        halos_roto::answer(&args.next().unwrap_or_default());
+        return;
+    }
+    if what.is_some_and(|a| a == halos_normals::MAKE) {
         if let Some(job) = args.next() {
             halos_normals::answer(&job);
         }

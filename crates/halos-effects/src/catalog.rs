@@ -76,7 +76,7 @@ impl EffectSpec {
     }
 }
 
-pub const CATEGORIES: &[&str] = &["Shape", "Motion Blur", "Transform", "Blur & Sharpen", "Color", "Stylize", "Keying & Masks", "Distort", "Audio"];
+pub const CATEGORIES: &[&str] = &["Shape", "Time", "Motion Blur", "Transform", "Blur & Sharpen", "Color", "Stylize", "Keying & Masks", "Distort", "Audio"];
 
 const DIRS: &[&str] = &["Left", "Right", "Up", "Down"];
 const BLEND: &[&str] = &["Normal", "Add", "Multiply", "Screen", "Overlay", "Soft Light", "Darken", "Lighten", "Difference"];
@@ -92,6 +92,10 @@ pub const EFFECTS: &[EffectSpec] = &[
     fx!("shape_morph", "Shape Morph", "Shape", Transform,
         [choice("Into", &["Circle", "Square", "Rounded Square", "Triangle", "Diamond", "Star", "Hexagon"], 0.0), num("Amount", 0.0, 100.0, 100.0, "%")],
         "Smoothly turns a shape into another one. Keyframe Amount from 0 to 100 % and pick the Bounce curve for a springy morph."),
+    // Time.
+    fx!("smooth_slowmo", "Smooth Slow-Mo", "Time", Source,
+        [choice("Method", &["Motion", "Blend"], 0.0)],
+        "Fluid slow motion: new pictures between the video's frames instead of repeats. For clips below 100 % speed. Blend is lighter, but moving things look double."),
     // Motion blur.
     fx!("transform_motion_blur", "Transform Motion Blur", "Motion Blur", Transform,
         [num("Shutter Angle", 0.0, 720.0, 180.0, "°"), num("Samples", 2.0, 32.0, 12.0, "")],

@@ -12,7 +12,7 @@ pub struct AudioPart {
     /// How long it plays (seconds).
     pub secs: f64,
     /// When it starts in the exported video (milliseconds).
-    pub delay_ms: u64,
+    pub delay_ms: f64,
     pub volume_db: f32,
     /// Volume keyframes: (seconds from where this part starts, dB), in order.
     pub gain: Vec<(f64, f32)>,
@@ -132,14 +132,17 @@ pub fn audio_parts(seq: &Sequence, media: &[MediaItem], from: Frame, to: Frame) 
             // A transition on a cut crossfades: both clips play on past it for half of
             // it. At a free edge it fades the clip in or out.
             let touch = |j: Option<usize>, start: bool| j.and_then(|j| t.clips.get(j)).filter(|o| if start { o.end() == c.start } else { o.start == c.end() });
-            let (prev, next) = (touch(i.checked_sub(1), true), touch(Some(i + 1), false));
+            // (The halves of a split clip are one sound: fading it into itself would swell.)
+            let prev = touch(i.checked_sub(1), true).filter(|p| !c.continues(p));
+            let next = touch(Some(i + 1), false).filter(|n| !n.continues(c));
             let cross = |tr: Option<&halos_core::Transition>, o: Option<&Clip>| match (tr, o) {
                 (Some(tr), Some(o)) => (tr.duration.min(2 * o.duration.min(c.duration)), true),
                 (Some(tr), None) => (tr.duration.min(c.duration), false),
                 _ => (0, false),
             };
-            let (din, xin) = cross(c.trans_in.as_ref().or(prev.and_then(|p| p.trans_out.as_ref())), prev);
-            let (dout, xout) = cross(c.trans_out.as_ref().or(next.and_then(|n| n.trans_in.as_ref())), next);
+            let (joined_in, joined_out) = (touch(i.checked_sub(1), true).is_some() && prev.is_none(), touch(Some(i + 1), false).is_some() && next.is_none());
+            let (din, xin) = if joined_in { (0, false) } else { cross(c.trans_in.as_ref().or(prev.and_then(|p| p.trans_out.as_ref())), prev) };
+            let (dout, xout) = if joined_out { (0, false) } else { cross(c.trans_out.as_ref().or(next.and_then(|n| n.trans_in.as_ref())), next) };
             // Only as early as the file has sound.
             let room = (c.source_in as f64 / c.speed_factor()).floor() as Frame;
             let early = if xin { (din / 2).min(room) } else { 0 };
@@ -158,9 +161,9 @@ pub fn audio_parts(seq: &Sequence, media: &[MediaItem], from: Frame, to: Frame) 
             let into = (a - c.start) as f64 * speed as f64 / 100.0;
             parts.push(AudioPart {
                 path: m.path.clone(),
-                source_secs: rate.frames_to_seconds(c.source_in) + into / rate.as_f64(),
+                source_secs: rate.frames_to_seconds(c.source_in) + (c.source_part as f64 + into) / rate.as_f64(),
                 secs: rate.frames_to_seconds(b - a) * speed as f64 / 100.0,
-                delay_ms: (rate.frames_to_seconds(a - from) * 1000.0).round() as u64,
+                delay_ms: rate.frames_to_seconds(a - from) * 1000.0,
                 volume_db: c.volume_db + gain_fx,
                 gain: {
                     let mut g: Vec<(f64, f32)> = c.gain_keys.iter().map(|k| (rate.frames_to_seconds(k.at) * speed as f64 / 100.0 - into / rate.as_f64(), k.db)).collect();
@@ -180,7 +183,7 @@ pub fn audio_parts(seq: &Sequence, media: &[MediaItem], from: Frame, to: Frame) 
 impl AudioPart {
     /// When the part starts in the mix, in seconds.
     pub fn start_secs(&self) -> f64 {
-        self.delay_ms as f64 / 1000.0
+        self.delay_ms / 1000.0
     }
 
     /// How long it lasts in the mix, in seconds (its file plays faster or slower).

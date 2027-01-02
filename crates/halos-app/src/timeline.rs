@@ -39,6 +39,8 @@ enum Drag {
     Marquee { origin: Pos2, current: Pos2 },
     TrimStart { clip: Id, start: Frame },
     TrimEnd { clip: Id, end: Frame },
+    /// Pulling a transition's end: it gets longer or shorter.
+    Transition { clip: Id, at_start: bool, key: u64 },
 }
 
 /// (anchor clip, start, track) of a Move drag.
@@ -182,6 +184,10 @@ pub fn ui(ui: &mut egui::Ui, ed: &mut Editor) {
     mask_headers(&ui.painter_at(tracks_area), ed, &mask_rows);
 
     interact(ui, ed, &geo, &rows, &mask_rows);
+    // Picking a clip lets go of the transition.
+    if !ed.selection.is_empty() {
+        ed.selected_transition = None;
+    }
     vertical_scrollbar(ui, ed, tracks_area, content_h, max_scroll_y);
     horizontal_scrollbar(ui, ed, hbar, lanes.width());
 
@@ -751,18 +757,31 @@ fn move_group(ed: &Editor, anchor: Id) -> Vec<Id> {
     if ed.is_selected(anchor) && ed.selection.len() > 1 { ed.selection.clone() } else { vec![anchor] }
 }
 
-/// The edit a Move drag would commit. A single clip may change track; a group keeps
-/// each clip on its own track and shifts them all in time.
+/// How many tracks `group` changes when its clip on `home` is dragged to `to`, held back so
+/// none of them leaves the tracks there are. Only clips of the dragged kind change track: a
+/// video's linked sound stays on its own.
+fn track_shift(ed: &Editor, group: &[Id], home: Id, to: Id) -> isize {
+    let Some(kind) = ed.seq().track(home).map(|t| t.kind) else { return 0 };
+    let tracks: Vec<&Track> = ed.seq().tracks_of(kind).collect();
+    let at = |id: Id| tracks.iter().position(|t| t.id == id).map(|i| i as isize);
+    let (Some(from), Some(to)) = (at(home), at(to)) else { return 0 };
+    let used = || tracks.iter().enumerate().filter(|(_, t)| t.clips.iter().any(|c| group.contains(&c.id))).map(|(i, _)| i as isize);
+    let (first, last) = (used().min().unwrap_or(from), used().max().unwrap_or(from));
+    (to - from).clamp(-first, tracks.len() as isize - 1 - last)
+}
+
+/// The edit a Move drag would commit: the group moves together in time, and its clips of the
+/// dragged kind by the same number of tracks.
 fn group_moves(ed: &Editor, anchor: Id, start: Frame, track: Id) -> Vec<ClipMove> {
-    let Some((_, a)) = ed.seq().find_clip(anchor) else { return vec![] };
+    let Some((home, a)) = ed.seq().find_clip(anchor) else { return vec![] };
     let group = move_group(ed, anchor);
-    if group.len() == 1 {
-        return vec![ClipMove { clip: anchor, track, start }];
-    }
     let delta = start - a.start;
+    let shift = track_shift(ed, &group, home.id, track);
+    let tracks: Vec<Id> = ed.seq().tracks_of(home.kind).map(|t| t.id).collect();
+    let moved = |t: &Track| if t.kind == home.kind { tracks.iter().position(|id| *id == t.id).and_then(|i| tracks.get(i.checked_add_signed(shift)?)).copied() } else { None };
     group
         .iter()
-        .filter_map(|&id| ed.seq().find_clip(id).map(|(t, c)| ClipMove { clip: id, track: t.id, start: c.start + delta }))
+        .filter_map(|&id| ed.seq().find_clip(id).map(|(t, c)| ClipMove { clip: id, track: moved(t).unwrap_or(t.id), start: c.start + delta }))
         .collect()
 }
 
@@ -843,6 +862,14 @@ fn clip_menu(ui: &mut egui::Ui, ed: &mut Editor) {
             if ui.selectable_label(c.reverse, "Reverse").clicked() {
                 ed.set_speed(c.id, c.speed, !c.reverse);
                 ui.close();
+            }
+            if let Some(v) = clips.iter().find(|c| is_media(c) && ed.is_video(c)) {
+                let on = v.smooth().is_some();
+                let item = ui.add_enabled(on || v.speed < 100.0, egui::Button::selectable(on, "Smooth Slow-Mo"));
+                if item.on_disabled_hover_text("For speeds below 100 %").clicked() {
+                    ed.set_smooth(v.id, (!on).then_some(halos_core::Smooth::Motion));
+                    ui.close();
+                }
             }
         });
     }
@@ -927,6 +954,12 @@ fn interact(ui: &mut egui::Ui, ed: &mut Editor, geo: &Geo, rows: &[(usize, Rect)
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         } else if ed.timeline.tool == Tool::Razor {
             ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+        } else if let (None, Some(t)) = (ed.timeline.drag, transition_at(ed, geo, rows, pos)) {
+            if t.end && !t.locked {
+                ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+            }
+        } else if matches!(ed.timeline.drag, Some(Drag::Transition { .. })) {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
         } else if matches!(hit_test(ed, geo, rows, pos), Some(Hit::StartEdge(_) | Hit::EndEdge(_))) || matches!(ed.timeline.drag, Some(Drag::TrimStart { .. } | Drag::TrimEnd { .. })) {
             ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
         }
@@ -934,8 +967,11 @@ fn interact(ui: &mut egui::Ui, ed: &mut Editor, geo: &Geo, rows: &[(usize, Rect)
 
     // Clicks.
     if resp.clicked() {
+        ed.selected_transition = None;
         if let Some(pos) = resp.interact_pointer_pos() {
-            if geo.ruler.contains(pos) {
+            if let Some(t) = transition_at(ed, geo, rows, pos).filter(|_| ed.timeline.tool == Tool::Select && !ctrl) {
+                ed.pick_transition(t.clip, t.at_start);
+            } else if geo.ruler.contains(pos) {
                 ed.playhead = geo.frame(pos.x).max(0.0).floor() as f64;
             } else if let Some((clip, at)) = key_at(ed, geo, rows, pos).filter(|_| ed.timeline.tool == Tool::Select && !ctrl) {
                 // A keyframe diamond: go to it.
@@ -994,8 +1030,11 @@ fn interact(ui: &mut egui::Ui, ed: &mut Editor, geo: &Geo, rows: &[(usize, Rect)
                     ed.selected_mask = None;
                 }
             }
+        } else if let Some(t) = transition_at(ed, geo, rows, pos) {
+            ed.pick_transition(t.clip, t.at_start);
         } else {
             ed.selected_mask = None;
+            ed.selected_transition = None;
             match hit_test(ed, geo, rows, pos) {
                 Some(Hit::Body(id) | Hit::StartEdge(id) | Hit::EndEdge(id)) if !ed.is_selected(id) => {
                     if alt { ed.select_single(id) } else { ed.select_only(id) }
@@ -1010,6 +1049,8 @@ fn interact(ui: &mut egui::Ui, ed: &mut Editor, geo: &Geo, rows: &[(usize, Rect)
             if crate::panels::inspector::mask_menu(ui) {
                 ed.delete_picked_mask();
             }
+        } else if let Some(t) = ed.picked_transition() {
+            transition_menu(ui, ed, t);
         } else {
             clip_menu(ui, ed);
         }
@@ -1024,6 +1065,13 @@ fn interact(ui: &mut egui::Ui, ed: &mut Editor, geo: &Geo, rows: &[(usize, Rect)
         } else if ctrl && geo.lanes.contains(origin) {
             ed.selection.clear();
             Some(Drag::Marquee { origin, current: origin })
+        } else if let Some(t) = transition_at(ed, geo, rows, origin).filter(|_| ed.timeline.tool == Tool::Select) {
+            ed.pick_transition(t.clip, t.at_start);
+            if t.locked {
+                ed.status = "Track is locked".into();
+            }
+            let key = egui::Id::unique(("pull_transition", ui.input(|i| i.time).to_bits())).value();
+            (t.end && !t.locked).then_some(Drag::Transition { clip: t.clip, at_start: t.at_start, key })
         } else if ed.timeline.tool == Tool::Select {
             hit_test(ed, geo, rows, origin).and_then(|hit| {
                 let id = match hit {
@@ -1075,7 +1123,7 @@ fn interact(ui: &mut egui::Ui, ed: &mut Editor, geo: &Geo, rows: &[(usize, Rect)
                 }
                 Drag::Move { clip, grab, track, .. } => {
                     let Some((home, c)) = ed.seq().find_clip(clip) else { return };
-                    let (dur, home_track, kind) = (c.duration, home.id, home.kind);
+                    let (dur, kind) = (c.duration, home.kind);
                     let group = move_group(ed, clip);
                     // Earliest start in the group, so the group can't go below frame 0.
                     let group_min = group.iter().filter_map(|id| ed.seq().find_clip(*id)).map(|(_, g)| g.start).min().unwrap_or(c.start);
@@ -1085,12 +1133,23 @@ fn interact(ui: &mut egui::Ui, ed: &mut Editor, geo: &Geo, rows: &[(usize, Rect)
                     let s1 = snap(ed, geo, raw, &group);
                     let s2 = snap(ed, geo, raw + dur, &group) - dur;
                     let start = if (s1 - raw).abs() <= (s2 - raw).abs() && s1 != raw { s1 } else if s2 != raw { s2 } else { raw };
-                    let track = if group.len() > 1 {
-                        home_track
-                    } else {
-                        row_at(rows, pos.y).map(|ti| &ed.seq().tracks[ti]).filter(|t| t.kind == kind).map(|t| t.id).unwrap_or(track)
-                    };
+                    let to = row_at(rows, pos.y).map(|ti| &ed.seq().tracks[ti]).filter(|t| t.kind == kind).map(|t| t.id).unwrap_or(track);
+                    // As far as the whole group can go.
+                    let shift = track_shift(ed, &group, home.id, to);
+                    let tracks: Vec<Id> = ed.seq().tracks_of(kind).map(|t| t.id).collect();
+                    let track = tracks.iter().position(|id| *id == home.id).and_then(|i| tracks.get(i.checked_add_signed(shift)?)).copied().unwrap_or(home.id);
                     Drag::Move { clip, grab, start: start.max(min_start), track }
+                }
+                Drag::Transition { clip, at_start, key } => {
+                    let Some((track, _)) = ed.seq().find_clip(clip) else { return };
+                    let tr = halos_core::ops::transition_of(track, clip, at_start).cloned();
+                    if let (Some(tr), Some(duration)) = (tr, pulled_length(track, clip, at_start, f))
+                        && tr.duration != duration
+                    {
+                        ed.status = format!("Transition: {:.2} s", ed.seq().rate.frames_to_seconds(duration));
+                        ed.change_transition(clip, at_start, Some(halos_core::Transition { duration, ..tr }), Some(key));
+                    }
+                    Drag::Transition { clip, at_start, key }
                 }
                 Drag::TrimStart { clip, .. } => {
                     let Some((_, c)) = ed.seq().find_clip(clip) else { return };
@@ -1111,7 +1170,7 @@ fn interact(ui: &mut egui::Ui, ed: &mut Editor, geo: &Geo, rows: &[(usize, Rect)
         if let Some(drag) = ed.timeline.drag.take() {
             let current = |ed: &Editor, id| ed.seq().find_clip(id).map(|(t, c)| (t.id, c.start, c.end()));
             match drag {
-                Drag::Playhead => {}
+                Drag::Playhead | Drag::Transition { .. } => {}
                 Drag::Marquee { .. } => {
                     let n = ed.selection.len();
                     ed.status = match n {
@@ -1282,8 +1341,10 @@ fn draw_track_clips(p: &egui::Painter, geo: &Geo, ed: &Editor, ti: usize, lane: 
         draw_clip(p, ed, c, track, r, faded);
     }
     if dragging.is_empty() {
+        let picked = ed.picked_transition();
         for t in track.transitions().filter(|t| t.end >= first_f && t.start <= last_f) {
-            draw_transition(p, &t, track.kind, clip_rect(geo, lane, t.start, t.end));
+            let is = |c: Option<&Clip>, start: bool| c.is_some_and(|c| picked == Some((c.id, start)));
+            draw_transition(p, &t, track.kind, transition_rect(geo, lane, &t), is(t.to, true) || is(t.from, false));
         }
     }
 }
@@ -1306,9 +1367,68 @@ fn clip_label(c: &Clip) -> String {
     s
 }
 
+/// Where a transition is drawn and clicked. Under it the clips' edges stay free to trim.
+fn transition_rect(geo: &Geo, lane: Rect, t: &halos_core::TransitionSpan) -> Rect {
+    let r = clip_rect(geo, lane, t.start, t.end);
+    let r = Rect::from_min_max(r.min + vec2(0.0, 2.0), pos2(r.right(), r.top() + r.height() * 0.66));
+    if r.width() < 10.0 { Rect::from_center_size(r.center(), vec2(10.0, r.height())) } else { r }
+}
+
+/// A transition under the pointer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TransitionHit {
+    clip: Id,
+    at_start: bool,
+    /// On an end that can be pulled.
+    end: bool,
+    locked: bool,
+}
+
+fn transition_at(ed: &Editor, geo: &Geo, rows: &[(usize, Rect)], pos: Pos2) -> Option<TransitionHit> {
+    let &(ti, row) = rows.iter().find(|(_, r)| pos.y >= r.top() && pos.y <= r.bottom())?;
+    let track = &ed.seq().tracks[ti];
+    track.transitions().find_map(|t| {
+        let r = transition_rect(geo, row, &t);
+        let hit = r.expand2(vec2(3.0, 0.0)).contains(pos) && geo.lanes.contains(pos);
+        let (clip, at_start) = t.to.map(|c| (c.id, true)).or(t.from.map(|c| (c.id, false)))?;
+        // A fade from or to nothing is fixed at the clip's own edge.
+        let near = |x: f32| (pos.x - x).abs() <= 5.0_f32.min(r.width() / 3.0).max(3.0);
+        let end = (t.from.is_some() && near(r.left())) || (t.to.is_some() && near(r.right()));
+        hit.then_some(TransitionHit { clip, at_start, end, locked: track.locked })
+    })
+}
+
+/// How long a transition is with one end pulled to frame `f`. On a cut both ends move.
+fn pulled_length(track: &Track, clip: Id, at_start: bool, f: Frame) -> Option<Frame> {
+    let c = track.clips.iter().find(|c| c.id == clip)?;
+    let (d, most) = match track.before(clip).filter(|_| at_start) {
+        Some(p) => (2 * (f - c.start).abs(), 2 * p.duration.min(c.duration)),
+        None if at_start => (f - c.start, c.duration),
+        None => (c.end() - f, c.duration),
+    };
+    Some(d.clamp(1, most.max(1)))
+}
+
+/// Right-click menu of the picked transition.
+fn transition_menu(ui: &mut egui::Ui, ed: &mut Editor, (clip, at_start): (Id, bool)) {
+    let Some(tr) = ed.seq().find_clip(clip).and_then(|(t, _)| halos_core::ops::transition_of(t, clip, at_start)).cloned() else { return };
+    let rate = ed.seq().rate;
+    for (secs, label) in [(0.25, "0.25 s"), (0.5, "0.5 s"), (1.0, "1 s"), (2.0, "2 s")] {
+        let duration = rate.seconds_to_frames(secs).max(1);
+        if ui.selectable_label(tr.duration == duration, label).clicked() {
+            ed.change_transition(clip, at_start, Some(halos_core::Transition { duration, ..tr.clone() }), None);
+            ui.close();
+        }
+    }
+    ui.separator();
+    if ui.button(format!("{}  Delete Transition", icon::TRASH)).clicked() {
+        ed.delete_selected(false);
+        ui.close();
+    }
+}
+
 /// A transition over the clips it joins: a light band, with a line from one to the next.
-fn draw_transition(p: &egui::Painter, t: &halos_core::TransitionSpan, kind: TrackKind, r: Rect) {
-    let r = r.shrink2(vec2(0.0, 2.0));
+fn draw_transition(p: &egui::Painter, t: &halos_core::TransitionSpan, kind: TrackKind, r: Rect, picked: bool) {
     let p = p.with_clip_rect(r.expand(1.0).intersect(p.clip_rect()));
     p.rect_filled(r, CornerRadius::same(3), Color32::from_black_alpha(140));
     let (a, b) = match (t.from, t.to) {
@@ -1316,9 +1436,10 @@ fn draw_transition(p: &egui::Painter, t: &halos_core::TransitionSpan, kind: Trac
         _ => (r.left_bottom(), r.right_top()),
     };
     p.line_segment([a, b], Stroke::new(1.2, Color32::from_white_alpha(170)));
-    p.rect_stroke(r, CornerRadius::same(3), Stroke::new(1.0, Color32::from_white_alpha(130)), StrokeKind::Inside);
+    let edge = if picked { Stroke::new(2.0, theme::ACCENT) } else { Stroke::new(1.0, Color32::from_white_alpha(130)) };
+    p.rect_stroke(r, CornerRadius::same(3), edge, StrokeKind::Inside);
     let name = if kind == TrackKind::Audio { "Fade" } else { halos_effects::catalog::transition(&t.transition.kind).map_or("", |s| s.name) };
-    if r.width() > 60.0 && r.height() > 16.0 {
+    if r.width() > 60.0 && r.height() > 14.0 {
         let g = p.layout_no_wrap(name.to_owned(), FontId::proportional(10.5), Color32::WHITE);
         if g.size().x < r.width() - 12.0 {
             let at = Align2::CENTER_CENTER.anchor_size(r.center(), g.size());
@@ -1513,7 +1634,7 @@ fn draw_drag_ghost(p: &egui::Painter, geo: &Geo, ed: &Editor, rows: &[(usize, Re
             let Some((t, c)) = ed.seq().find_clip(clip) else { return };
             (vec![(c, t.id, c.start, end)], t.is_free(c.start, end - c.start, Some(clip)))
         }
-        Drag::Playhead | Drag::Marquee { .. } => return,
+        Drag::Playhead | Drag::Marquee { .. } | Drag::Transition { .. } => return,
     };
     let color = if ok { theme::ON } else { theme::ACCENT };
     let rate = ed.seq().rate;
@@ -1774,6 +1895,65 @@ mod tests {
         assert_eq!(ed.seq().find_clip(id[0]).unwrap().1.effects.len(), 1);
     }
 
+    /// Drags clips up and down with the mouse, the way a person does.
+    #[test]
+    fn linked_clips_and_groups_change_track() {
+        use egui::{Event, Modifiers, PointerButton};
+        // A video on the lowest video track with its sound, and a solid on the track above it.
+        let build = || {
+            let mut p = halos_core::Project::new("T");
+            let seq = &mut p.sequences[0];
+            while seq.tracks_of(TrackKind::Video).count() < 3 {
+                halos_core::edit::apply(seq, &Edit::AddTrack { track: Track::new(TrackKind::Video, "V") }).unwrap();
+            }
+            halos_core::edit::apply(seq, &Edit::AddTrack { track: Track::new(TrackKind::Audio, "A") }).unwrap();
+            let order = display_order(&seq.tracks);
+            let rows: Vec<Id> = order.iter().map(|i| seq.tracks[*i].id).collect();
+            let sound = order.iter().map(|i| &seq.tracks[*i]).find(|t| t.kind == TrackKind::Audio).unwrap().id;
+            let link = Some(Id::new());
+            let mut clips = [0, 0, 200].map(|at| Clip::new("c", ClipSource::Color { rgba: [255; 4] }, at, 100));
+            (clips[0].link, clips[1].link) = (link, link);
+            let ids = [clips[0].id, clips[1].id, clips[2].id];
+            for (clip, track) in clips.into_iter().zip([rows[2], sound, rows[1]]) {
+                seq.tracks.iter_mut().find(|t| t.id == track).unwrap().clips.push(clip);
+            }
+            let mut ed = Editor::new(p);
+            (ed.timeline.fit_request, ed.timeline.px_per_frame, ed.timeline.scroll, ed.timeline.snapping) = (false, 2.0, -10.0, false);
+            (ed, ids, rows)
+        };
+        // Drags from one row to another (0 = the top one), `by` frames sideways.
+        let drag = |ed: &mut Editor, x: f32, from: usize, to: usize, by: f32| {
+            let ctx = egui::Context::default();
+            theme::install_fonts(&ctx);
+            let y = |row: usize| 84.0 + row as f32 * (TRACK_H + TRACK_GAP);
+            let (a, b) = (pos2(HEADER_W + (x + 10.0) * 2.0, y(from)), pos2(HEADER_W + (x + by + 10.0) * 2.0, y(to)));
+            let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            for (k, events) in [vec![], vec![Event::PointerMoved(a)], vec![button(a, true)], vec![Event::PointerMoved(a.lerp(b, 0.5))], vec![Event::PointerMoved(b)], vec![button(b, false)], vec![]].into_iter().enumerate() {
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 500.0))), time: Some(k as f64 * 0.05), events, ..Default::default() };
+                ctx.run_ui(input, |ui| super::ui(ui, ed)).textures_delta.clear();
+            }
+        };
+        let place = |ed: &Editor, id: Id| ed.seq().find_clip(id).map(|(t, c)| (t.id, c.start)).unwrap();
+
+        // The linked video goes to the top track; its sound stays where it was.
+        let (mut ed, [v, a, _], rows) = build();
+        let sound = place(&ed, a).0;
+        drag(&mut ed, 50.0, 2, 0, 0.0);
+        assert_eq!((place(&ed, v), place(&ed, a)), ((rows[0], 0), (sound, 0)));
+        // And back down, later in time: the sound follows in time only.
+        drag(&mut ed, 50.0, 0, 2, 20.0);
+        assert_eq!((place(&ed, v), place(&ed, a)), ((rows[2], 20), (sound, 20)));
+        ed.undo();
+        assert_eq!((place(&ed, v), place(&ed, a)), ((rows[0], 0), (sound, 0)), "one undo step");
+
+        // Two clips on neighboring tracks keep their distance and stop at the top track.
+        let (mut ed, [v, a, s], rows) = build();
+        let sound = place(&ed, a).0;
+        ed.selection = vec![v, a, s];
+        drag(&mut ed, 50.0, 2, 0, 0.0);
+        assert_eq!((place(&ed, v), place(&ed, s), place(&ed, a)), ((rows[1], 0), (rows[0], 200), (sound, 0)));
+    }
+
     /// Drags a transition over the timeline and lets go on each +, on a clip's body and on nothing.
     #[test]
     fn a_dragged_transition_lands_on_the_nearest_plus() {
@@ -1812,6 +1992,52 @@ mod tests {
         assert_eq!(got, [(Some(id[1]), None)], "at the end");
         assert!(drop(230.0, lane).0.is_empty(), "past the clips");
         assert!(drop(100.0, 200.0).0.is_empty(), "under the tracks with clips");
+    }
+
+    #[test]
+    fn a_transition_is_picked_pulled_and_deleted() {
+        use egui::{Event, Modifiers, PointerButton};
+        let (mut ed, id) = solids(&[(0, 100), (100, 100)]);
+        (ed.timeline.fit_request, ed.timeline.px_per_frame, ed.timeline.scroll) = (false, 4.0, -10.0);
+        ed.put_transition(id[1], true, "wipe");
+        ed.selected_transition = None;
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx);
+        let mut time = 0.0;
+        let mut frame = |ed: &mut Editor, events: Vec<Event>| {
+            time += 0.05;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 400.0))), time: Some(time), events, ..Default::default() };
+            ctx.run_ui(input, |ui| super::ui(ui, ed)).textures_delta.clear();
+        };
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        // The upper part of the top track's row.
+        let at = |f: f32| pos2(HEADER_W + (f + 10.0) * 4.0, 76.0);
+        let length = |ed: &Editor| ed.seq().tracks.last().unwrap().transitions().next().map(|t| (t.start, t.end));
+        let (a, b) = length(&ed).unwrap();
+        assert_eq!((a + b) / 2, 100);
+        frame(&mut ed, vec![]);
+        for press in [true, false] {
+            frame(&mut ed, vec![Event::PointerMoved(at(104.0)), button(at(104.0), press)]);
+        }
+        assert_eq!(ed.picked_transition(), Some((id[1], true)));
+        assert!(ed.selection.is_empty());
+        // Its right end, 10 frames further.
+        frame(&mut ed, vec![Event::PointerMoved(at(b as f32)), button(at(b as f32), true)]);
+        for k in 1..=10 {
+            frame(&mut ed, vec![Event::PointerMoved(at((b + k) as f32))]);
+        }
+        frame(&mut ed, vec![button(at((b + 10) as f32), false)]);
+        assert_eq!(length(&ed), Some((a - 10, b + 10)), "both ends move");
+        ed.undo();
+        assert_eq!(length(&ed), Some((a, b)), "one undo step");
+        ed.delete_selected(false);
+        assert_eq!((length(&ed), ed.seq().tracks.last().unwrap().clips.len()), (None, 2), "only the transition goes");
+        // A clip still gets picked, and lets go of a transition.
+        ed.put_transition(id[1], true, "wipe");
+        for press in [true, false] {
+            frame(&mut ed, vec![Event::PointerMoved(at(40.0)), button(at(40.0), press)]);
+        }
+        assert_eq!((ed.selection.clone(), ed.picked_transition()), (vec![id[0]], None));
     }
 
     #[test]

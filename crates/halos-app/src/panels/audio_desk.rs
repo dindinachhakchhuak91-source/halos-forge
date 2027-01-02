@@ -257,7 +257,11 @@ pub fn with<R>(ed: &mut Editor, f: impl FnOnce(&mut Page) -> R) -> R {
     let r = f(page);
     std::mem::swap(&mut page.doc, &mut ed.project.sound);
     std::mem::swap(&mut page.media, &mut ed.project.media);
-    ed.dirty |= std::mem::take(&mut page.dirty);
+    if std::mem::take(&mut page.dirty) {
+        ed.dirty = true;
+        // A step back may have brought back sounds of deleted media.
+        ed.project.restore_used_media();
+    }
     let said = std::mem::take(&mut page.said);
     if !said.is_empty() {
         ed.status = said;

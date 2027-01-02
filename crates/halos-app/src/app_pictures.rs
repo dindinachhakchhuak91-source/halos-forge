@@ -425,3 +425,67 @@ fn audio_pictures() {
     c.app.ed.audio_page.panel = Some(PANELS[1].0);
     c.shot("b9_small_text", None);
 }
+
+/// The Rotoscope on a real clip, with the real engine: `HALOS_ROTO_CLIP` (a video),
+/// `HALOS_ROTO_BOX` ("[left,top,right,bottom]" around somebody in its first frame, as in the
+/// AI tool) and `HALOS_ROTO_PROGRAM` (halos.exe).
+#[test]
+#[ignore = "writes pictures; needs HALOS_TEST_PNG, HALOS_ROTO_*, the model and a GPU"]
+fn roto_pictures() {
+    use serde_json::json;
+    let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k}"));
+    let _ = halos_agent::roto_tools::PROGRAM.set(var("HALOS_ROTO_PROGRAM").into());
+    let b: [f32; 4] = serde_json::from_str(&var("HALOS_ROTO_BOX")).unwrap();
+    let mut c = Camera::new();
+    c.app.new_dialog.close();
+    c.app.workspace = Workspace::VideoEdit;
+    let tool = |c: &mut Camera, name: &str, args: serde_json::Value| crate::agent::run_tool(&mut c.app.ed, &c.ctx.clone(), name, &args).unwrap_or_else(|e| panic!("{name}: {e}"));
+    tool(&mut c, "set_sequence", json!({ "width": 1920, "height": 1080, "fps": 30 }));
+    let m = tool(&mut c, "import_media", json!({ "paths": [var("HALOS_ROTO_CLIP")] }));
+    println!("{m}");
+    let name = std::path::Path::new(&var("HALOS_ROTO_CLIP")).file_name().unwrap().to_string_lossy().to_string();
+    tool(&mut c, "add_media_clip", json!({ "media": name, "at": 0 }));
+    let clip = c.app.ed.seq().tracks.iter().flat_map(|t| &t.clips).next().unwrap().id;
+    tool(&mut c, "trim_clip", json!({ "clip": clip, "end": 12 }));
+    c.app.ed.timeline.fit_request = true;
+    c.app.ed.set_canvas_tool(crate::app::CanvasTool::Roto);
+    for _ in 0..60 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        c.frame(vec![], None);
+    }
+    c.shot("r0_tool", None);
+    let pic = c.app.ed.picture_rect.unwrap();
+    let k = pic.height() / 1080.0;
+    let mid = pic.center() + vec2(b[0] + b[2], b[1] + b[3]) * 0.5 * k;
+    let round: Vec<Pos2> = (0..48).map(|i| i as f32 / 48.0 * std::f32::consts::TAU).map(|a| mid + vec2((b[2] - b[0]) * a.cos(), (b[3] - b[1]) * a.sin()) * 0.5 * k).map(|p| pic.shrink(2.0).clamp(p)).collect();
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    c.frame(vec![Event::PointerMoved(round[0])], None);
+    c.frame(vec![button(round[0], true)], None);
+    for (i, p) in round.iter().enumerate() {
+        c.frame(vec![Event::PointerMoved(*p)], (i == 30).then_some("r1_drawing"));
+    }
+    c.frame(vec![button(round[47], false)], None);
+    c.shot("r2_drawn", None);
+    assert_eq!(c.app.ed.seq().find_clip(clip).unwrap().1.masks.len(), 1);
+    // The Track button: where the bar under the picture ends.
+    let bar = c.ctx.memory(|m| m.area_rect(egui::Id::unique("roto_bar"))).unwrap();
+    let track = pos2(bar.right() - 30.0, bar.center().y);
+    c.frame(vec![Event::PointerMoved(track)], None);
+    c.frame(vec![button(track, true)], None);
+    c.frame(vec![button(track, false)], None);
+    assert!(c.app.ed.roto.busy(), "{}", c.app.ed.status);
+    let t = std::time::Instant::now();
+    let mut shots = 0;
+    while c.app.ed.roto.busy() && t.elapsed().as_secs() < 90 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let name = [(1, "r3_starting"), (6, "r4_tracking")].get(shots).filter(|s| t.elapsed().as_secs() >= s.0).map(|s| s.1);
+        shots += name.is_some() as usize;
+        c.frame(vec![], name);
+    }
+    println!("{} after {:?}", c.app.ed.status, t.elapsed());
+    c.app.ed.playhead = 8.0;
+    c.shot("r5_tracked", None);
+    // Another tool: cut out.
+    c.app.ed.set_canvas_tool(crate::app::CanvasTool::Select);
+    c.shot("r6_cut_out", None);
+}

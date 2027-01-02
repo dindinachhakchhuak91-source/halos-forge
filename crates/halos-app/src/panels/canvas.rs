@@ -8,7 +8,7 @@
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Stroke, Vec2, vec2};
 use egui_phosphor::regular as icon;
 use halos_core::shape::triangulate;
-use halos_core::{BezierPath, Clip, ClipSource, Edit, FillKind, FitMode, Frame, Id, Mask, MediaKind, PathPoint, ShapeKind, ShapeStyle, TextAlign, TitleStyle, Track, TrackKind};
+use halos_core::{BezierPath, Clip, ClipSource, Edit, FillKind, Frame, Id, Mask, MediaKind, PathPoint, ShapeKind, ShapeStyle, TextAlign, TitleStyle, Track, TrackKind};
 
 use crate::app::{CanvasTool, Editor};
 use crate::theme;
@@ -23,7 +23,7 @@ const GRAB: f32 = 7.0;
 pub struct Xf {
     center: Pos2,
     /// Screen pixels per layer pixel.
-    k: f32,
+    pub k: f32,
     rot: f32,
 }
 
@@ -91,7 +91,7 @@ fn polygon_mesh(pts: &[Pos2], color: Color32) -> Option<egui::Mesh> {
 /// A clip's closed mask on screen, with how it cuts. Paths still being drawn (open)
 /// don't mask anything yet.
 struct ScreenMask<'a> {
-    path: Vec<Pos2>,
+    rings: Vec<ScreenRing>,
     invert: bool,
     /// Soft edge width in screen pixels.
     feather: f32,
@@ -99,13 +99,62 @@ struct ScreenMask<'a> {
     mask: Option<&'a Mask>,
 }
 
-fn screen_masks(clip: &Clip, xf: Xf, rel: f32) -> Vec<ScreenMask<'_>> {
+/// One closed line of a mask.
+#[derive(Default)]
+struct ScreenRing {
+    path: Vec<Pos2>,
+    /// How much wider the soft edge is at every point, in screen pixels (empty: nowhere).
+    soft: Vec<f32>,
+    /// It cuts a hole into another one.
+    hole: bool,
+}
+
+impl ScreenRing {
+    fn of(path: Vec<Pos2>) -> Self {
+        ScreenRing { path, ..Default::default() }
+    }
+}
+
+/// An outline of a rotoscope on screen.
+fn screen_rings(o: &halos_core::roto::Outline, xf: Xf) -> Vec<ScreenRing> {
+    // Pieces of a few pixels: shorter ones don't show.
+    let unit = 5.0 / xf.k.max(1e-3);
+    (0..o.rings.len())
+        .filter(|i| o.rings[*i].len() >= 3)
+        .map(|i| {
+            let (path, soft) = halos_core::roto::line(&o.rings[i], unit).into_iter().map(|(q, s)| (xf.to_screen(q), s * xf.k)).unzip();
+            ScreenRing { path, soft, hole: o.is_hole(i) }
+        })
+        .collect()
+}
+
+/// Darkens what a rotoscope leaves out, while it is worked on.
+pub fn dim(p: &egui::Painter, o: &halos_core::roto::Outline, xf: Xf, invert: bool, frame: Rect) {
+    let rings = screen_rings(o, xf);
+    let paths: Vec<&[Pos2]> = rings.iter().map(|r| &r.path[..]).collect();
+    let mut mesh = egui::Mesh::default();
+    for t in region_tris(&paths, (!invert).then_some(frame)) {
+        let i = mesh.vertices.len() as u32;
+        t.iter().for_each(|q| mesh.colored_vertex(*q, Color32::from_black_alpha(150)));
+        mesh.add_triangle(i, i + 1, i + 2);
+    }
+    p.with_clip_rect(frame.intersect(p.clip_rect())).add(mesh);
+}
+
+/// The masks that cut a clip. `whole` is a clip whose rotoscope is being worked on: that
+/// needs the whole picture.
+fn screen_masks(clip: &Clip, xf: Xf, rel: f32, whole: bool) -> Vec<ScreenMask<'_>> {
     clip.masks
         .iter()
+        .filter(|m| !whole || m.roto.is_none())
         .filter_map(|m| {
+            if let Some(r) = &m.roto {
+                let o = r.at(clip.source_time(clip.start as f64 + rel as f64))?;
+                return Some(ScreenMask { rings: screen_rings(&o, xf), invert: m.invert, mask: Some(m), feather: (m.feather * xf.k).max(0.0) });
+            }
             let p = m.path.at(rel);
             (p.closed && p.points.len() >= 3).then(|| ScreenMask {
-                path: p.flatten(CURVE_STEPS).into_iter().map(|q| xf.to_screen(q)).collect(),
+                rings: vec![ScreenRing::of(p.flatten(CURVE_STEPS).into_iter().map(|q| xf.to_screen(q)).collect())],
                 invert: m.invert,
                 mask: Some(m),
                 feather: (m.feather * xf.k).max(0.0),
@@ -126,8 +175,9 @@ fn signed_area(poly: &[Pos2]) -> f32 {
     (0..n).map(|i| poly[i].x * poly[(i + 1) % n].y - poly[(i + 1) % n].x * poly[i].y).sum::<f32>() / 2.0
 }
 
-/// `poly` moved outwards by `d` (inwards if negative), corners mitered (limited).
-fn offset_polygon(poly: &[Pos2], d: f32) -> Vec<Pos2> {
+/// `poly` moved outwards by `d(i)` at point `i` (inwards if negative), corners mitered
+/// (limited).
+fn offset_polygon(poly: &[Pos2], d: impl Fn(usize) -> f32) -> Vec<Pos2> {
     let n = poly.len();
     let sign = signed_area(poly).signum();
     let normal = |a: Pos2, b: Pos2| {
@@ -140,31 +190,31 @@ fn offset_polygon(poly: &[Pos2], d: f32) -> Vec<Pos2> {
             let (n1, n2) = (normal(prev, cur), normal(cur, next));
             let m = (n1 + n2).normalized();
             let k = m.dot(n1).max(0.35);
+            let d = d(i);
             if !m.x.is_finite() || !m.y.is_finite() { cur + n1 * d } else { cur + m * (d / k) }
         })
         .collect()
 }
 
-/// Triangles covering the inside of `poly` (even-odd, so any outline works), or with
-/// `outside_in`, the part of that rect outside `poly`. Built from horizontal strips, so
+/// Triangles covering the inside of `polys` (even-odd, so any outline works), or with
+/// `outside_in`, the part of that rect outside them. Built from horizontal strips, so
 /// self-crossing paths and holes are fine.
-fn region_tris(poly: &[Pos2], outside_in: Option<Rect>) -> Vec<[Pos2; 3]> {
-    let mut ys: Vec<f32> = poly.iter().map(|p| p.y).collect();
+fn region_tris(polys: &[&[Pos2]], outside_in: Option<Rect>) -> Vec<[Pos2; 3]> {
+    let mut ys: Vec<f32> = polys.iter().flat_map(|p| p.iter()).map(|p| p.y).collect();
+    let edges: Vec<(Pos2, Pos2)> = polys.iter().flat_map(|p| (0..p.len()).map(|i| (p[i], p[(i + 1) % p.len()]))).collect();
     if let Some(r) = outside_in {
         ys.retain(|y| *y > r.top() && *y < r.bottom());
         ys.extend([r.top(), r.bottom()]);
     }
     ys.sort_by(f32::total_cmp);
     ys.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
-    let n = poly.len();
     let mut out = Vec::new();
     let mut xs: Vec<(f32, f32, f32)> = Vec::new();
     for w in ys.windows(2) {
         let (y0, y1) = (w[0], w[1]);
         let ym = (y0 + y1) / 2.0;
         xs.clear();
-        for i in 0..n {
-            let (a, b) = (poly[i], poly[(i + 1) % n]);
+        for &(a, b) in &edges {
             if (a.y <= ym) != (b.y <= ym) {
                 let at = |y: f32| a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y);
                 xs.push((at(ym), at(y0), at(y1)));
@@ -207,19 +257,20 @@ fn mask_cover(masks: &[ScreenMask], bounds: Rect) -> Vec<MaskTri> {
         // Soft edge: solid on one side of a band around the path, fading across it.
         // Hard edges get a 1-point band too, which smooths them (anti-aliasing).
         let feather = m.feather.max(EDGE_AA);
-        let inner = offset_polygon(&m.path, -feather / 2.0);
-        let outer = offset_polygon(&m.path, feather / 2.0);
-        if inv {
-            out.extend(region_tris(&outer, Some(bounds)).into_iter().map(full));
-        } else {
-            out.extend(region_tris(&inner, None).into_iter().map(full));
-        }
+        // Towards the kept side and away from it. Around a hole they are the other way around.
+        let side = |r: &ScreenRing, s: f32| offset_polygon(&r.path, |i| if r.hole { -s } else { s } * (feather + r.soft.get(i).copied().unwrap_or(0.0)) / 2.0);
+        let inner: Vec<Vec<Pos2>> = m.rings.iter().map(|r| side(r, -1.0)).collect();
+        let outer: Vec<Vec<Pos2>> = m.rings.iter().map(|r| side(r, 1.0)).collect();
+        let solid: Vec<&[Pos2]> = if inv { &outer } else { &inner }.iter().map(|r| &r[..]).collect();
+        out.extend(region_tris(&solid, inv.then_some(bounds)).into_iter().map(full));
         let (ai, ao) = if inv { (0.0, 1.0) } else { (1.0, 0.0) };
-        let n = m.path.len();
-        for i in 0..n {
-            let j = (i + 1) % n;
-            out.push(MaskTri { p: [inner[i], inner[j], outer[j]], a: [ai, ai, ao] });
-            out.push(MaskTri { p: [inner[i], outer[j], outer[i]], a: [ai, ao, ao] });
+        for (inner, outer) in inner.iter().zip(&outer) {
+            let n = inner.len();
+            for i in 0..n {
+                let j = (i + 1) % n;
+                out.push(MaskTri { p: [inner[i], inner[j], outer[j]], a: [ai, ai, ao] });
+                out.push(MaskTri { p: [inner[i], outer[j], outer[i]], a: [ai, ao, ao] });
+            }
         }
     }
     out
@@ -229,10 +280,24 @@ fn mask_cover(masks: &[ScreenMask], bounds: Rect) -> Vec<MaskTri> {
 fn paint_mask_looks(p: &egui::Painter, masks: &[ScreenMask], xf: Xf, alpha: f32) {
     for (m, mask) in masks.iter().filter_map(|m| Some((m, m.mask?))) {
         if mask.fill {
-            fill_polygon(p, &m.path, rgba(mask.fill_color, alpha));
+            let color = rgba(mask.fill_color, alpha);
+            match &m.rings[..] {
+                [r] => fill_polygon(p, &r.path, color),
+                all => {
+                    let mut mesh = egui::Mesh::default();
+                    for t in region_tris(&all.iter().map(|r| &r.path[..]).collect::<Vec<_>>(), None) {
+                        let i = mesh.vertices.len() as u32;
+                        t.iter().for_each(|q| mesh.colored_vertex(*q, color));
+                        mesh.add_triangle(i, i + 1, i + 2);
+                    }
+                    p.add(mesh);
+                }
+            }
         }
         if mask.stroke && mask.stroke_width > 0.0 {
-            p.add(egui::Shape::closed_line(m.path.clone(), Stroke::new((mask.stroke_width * xf.k).max(1.0), rgba(mask.stroke_color, alpha))));
+            for r in &m.rings {
+                p.add(egui::Shape::closed_line(r.path.clone(), Stroke::new((mask.stroke_width * xf.k).max(1.0), rgba(mask.stroke_color, alpha))));
+            }
         }
     }
 }
@@ -266,18 +331,8 @@ impl Hit {
         if !self.rect.expand(GRAB).contains(pos) {
             return false;
         }
-        let near_edge = |pts: &[Pos2], closed: bool| {
-            let n = pts.len();
-            let segs = if closed { n } else { n.saturating_sub(1) };
-            (0..segs).any(|i| {
-                let (a, b) = (pts[i], pts[(i + 1) % n]);
-                let ab = b - a;
-                let t = ((pos - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
-                (a + ab * t).distance(pos) <= GRAB
-            })
-        };
         if !self.closed || self.outline.len() < 3 {
-            return near_edge(&self.outline, false);
+            return self.on_edge(pos);
         }
         // Even-odd rule: works for concave outlines (stars, arrows) too.
         let mut inside = false;
@@ -288,7 +343,20 @@ impl Hit {
                 inside = !inside;
             }
         }
-        inside || near_edge(&self.outline, true)
+        inside || self.on_edge(pos)
+    }
+
+    /// Is `pos` within grabbing distance of the outline?
+    fn on_edge(&self, pos: Pos2) -> bool {
+        let pts = &self.outline;
+        let n = pts.len();
+        let segs = if self.closed && n >= 3 { n } else { n.saturating_sub(1) };
+        (0..segs).any(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % n]);
+            let ab = b - a;
+            let t = ((pos - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
+            (a + ab * t).distance(pos) <= GRAB
+        })
     }
 }
 
@@ -305,6 +373,9 @@ pub fn paint_frame(p: &egui::Painter, frame: Rect, ed: &Editor) -> Vec<Hit> {
         p.image(ed.frames.checker(p.ctx()), frame, uv, Color32::WHITE);
     }
     let shown = crate::compositor::shown(seq, at);
+    if ed.playing && ed.export.is_none() {
+        prepare_next(p.ctx(), ed, frame, at);
+    }
     let hits = match &ed.gpu {
         Some(gpu) if crate::compositor::needed(&shown) => gpu.borrow_mut().paint(p, frame, ed, &shown, at),
         gpu => {
@@ -372,7 +443,7 @@ pub fn paint_clip(p: &egui::Painter, frame: Rect, ed: &Editor, clip: &Clip, at: 
     // Screen pixels per pixel of a 1080-line frame (effect and style sizes use those).
     let unit = px(ed, frame) * seq.height as f32 / 1080.0;
     let xf = layer_xf(ed, frame, clip, rel);
-    let masks = screen_masks(clip, xf, rel);
+    let masks = screen_masks(clip, xf, rel, ed.works_on_roto(clip.id));
     // No masks: everything shows; otherwise only what they let through.
     let cover = (!masks.is_empty()).then(|| mask_cover(&masks, p.clip_rect()));
     let cover = cover.as_deref();
@@ -533,35 +604,13 @@ fn lerp_vertex(a: egui::epaint::Vertex, b: egui::epaint::Vertex, t: f32) -> egui
     }
 }
 
-/// The size (sequence pixels) a picture of `native` pixels is drawn at in the frame.
-fn fitted_size(fit: FitMode, native: [u32; 2], seq: [u32; 2]) -> [f32; 2] {
-    let (sw, sh) = (seq[0].max(1) as f32, seq[1].max(1) as f32);
-    let [nw, nh] = native;
-    if nw == 0 || nh == 0 {
-        return [sw, sh];
-    }
-    let (nw, nh) = (nw as f32, nh as f32);
-    match fit {
-        FitMode::Fit => {
-            let s = (sw / nw).min(sh / nh);
-            [nw * s, nh * s]
-        }
-        FitMode::Fill => {
-            let s = (sw / nw).max(sh / nh);
-            [nw * s, nh * s]
-        }
-        FitMode::Stretch => [sw, sh],
-        FitMode::Original => [nw, nh],
-    }
-}
-
 /// A video or picture layer: the real frame once it's decoded, a placeholder gradient
 /// until then (or for audio and unreadable files). Returns its corners on screen.
 #[allow(clippy::too_many_arguments)]
 fn media_layer(p: &egui::Painter, out: &mut Vec<egui::Shape>, ed: &Editor, clip: &Clip, m: &halos_core::MediaItem, xf: Xf, at: Frame, alpha: f32, offset: i64) -> [Pos2; 4] {
     let seq = ed.seq();
     let native = [m.width, m.height];
-    let [w, h] = fitted_size(clip.fit, native, [seq.width, seq.height]);
+    let [w, h] = clip.fit.size(native, [seq.width, seq.height]);
     let corners = [[-w / 2.0, -h / 2.0], [w / 2.0, -h / 2.0], [w / 2.0, h / 2.0], [-w / 2.0, h / 2.0]].map(|q| xf.to_screen(q));
     let bounds = Rect::from_points(&corners);
 
@@ -569,21 +618,15 @@ fn media_layer(p: &egui::Painter, out: &mut Vec<egui::Shape>, ed: &Editor, clip:
     let picture = matches!(m.kind, MediaKind::Video | MediaKind::Image) && m.width > 0 && m.height > 0;
     let tex = picture
         .then(|| {
-            let quality = if ed.export.is_some() { 1.0 } else { ed.quality };
-            let (dw, dh) = decode_size(native, w * xf.k * ctx.pixels_per_point() * quality);
-            let video = m.kind == MediaKind::Video;
-            // Past either end of the file (in a transition) its edge frame holds.
-            let last = m.duration_frames(seq.rate).map_or(i64::MAX, |n| (n - 1).max(0));
             // Other frames of the same clip get textures of their own.
             let slot = clip.id.variant(offset);
-            let want = crate::preview::Want {
-                path: m.path.clone(),
-                rate: video.then_some((seq.rate.num, seq.rate.den)),
-                index: if video { (clip.source_time(at as f64).floor() as i64 + offset).clamp(0, last) } else { 0 },
-                w: dw,
-                h: dh,
-            };
-            ed.frames.get(ctx, slot, want)
+            ed.frames.get(ctx, slot, media_want(ed, clip, m, xf, at, ctx.pixels_per_point(), offset), || {
+                let track = seq.find_clip(clip.id).map(|(t, _)| t);
+                // Another clip's picture only stands in where it has the same size.
+                let alike = |p: &&Clip| matches!(p.source, ClipSource::Media(id) if ed.project.media(id).is_some_and(|o| [o.width, o.height] == native)) && p.fit == clip.fit;
+                let before = track.and_then(|t| t.before(clip.id)).filter(alike).map(|p| p.id.variant(offset));
+                crate::preview::Start { stream: track.map_or(clip.id, |t| stream_of(t, clip)).0.as_u128(), from: before.into_iter().chain((offset != 0).then_some(clip.id)).collect() }
+            })
         })
         .flatten();
 
@@ -622,6 +665,73 @@ fn media_layer(p: &egui::Painter, out: &mut Vec<egui::Shape>, ed: &Editor, clip:
         }
     }
     corners
+}
+
+/// The picture a video or image clip needs at `at`, as large as it is shown.
+fn media_want(ed: &Editor, clip: &Clip, m: &halos_core::MediaItem, xf: Xf, at: Frame, ppp: f32, offset: i64) -> crate::preview::Want {
+    let seq = ed.seq();
+    let native = [m.width, m.height];
+    let quality = if ed.export.is_some() { 1.0 } else { ed.quality };
+    let (w, h) = decode_size(native, clip.fit.size(native, [seq.width, seq.height])[0] * xf.k * ppp * quality);
+    let video = m.kind == MediaKind::Video;
+    // Past either end of the file (in a transition) its edge frame holds.
+    let last = m.duration_frames(seq.rate).map_or(i64::MAX, |n| (n - 1).max(0));
+    let time = clip.source_time(at as f64);
+    let mut want = crate::preview::Want {
+        path: m.path.clone(),
+        rate: video.then_some((seq.rate.num, seq.rate.den)),
+        index: if video { (time.floor() as i64 + offset).clamp(0, last) } else { 0 },
+        between: None,
+        w,
+        h,
+    };
+    // Smooth slow motion: a picture between two of the video's own frames.
+    if video && let Some((how, rate, index, part)) = clip.between_frames((time + offset as f64).min(last as f64), seq.rate, m.fps) {
+        use halos_media::smooth::{Method, PARTS};
+        let how = match how {
+            halos_core::Smooth::Motion => Method::Motion,
+            halos_core::Smooth::Blend => Method::Blend,
+        };
+        let part = (part * PARTS as f32).round() as u16;
+        (want.rate, want.index) = (Some((rate.num, rate.den)), index + (part / PARTS) as i64);
+        want.between = Some((how, part % PARTS));
+    }
+    want
+}
+
+/// The first of the clips that were one before they were split: they are read in one go.
+fn stream_of(track: &Track, clip: &Clip) -> Id {
+    let Some(mut i) = track.clips.iter().position(|c| c.id == clip.id) else { return clip.id };
+    while i > 0 && track.clips[i].continues(&track.clips[i - 1]) {
+        i -= 1;
+    }
+    track.clips[i].id
+}
+
+/// During playback, gets the first pictures of the clips that come within two seconds
+/// (finding a place in a long video can take more than one).
+fn prepare_next(ctx: &egui::Context, ed: &Editor, frame: Rect, at: Frame) {
+    let seq = ed.seq();
+    let soon = at + seq.rate.seconds_to_frames(2.0).max(1);
+    for t in seq.tracks.iter().filter(|t| t.kind == TrackKind::Video && t.enabled) {
+        let next = t.clips.partition_point(|c| c.start <= at);
+        for (i, c) in t.clips.iter().enumerate().skip(next).take(3) {
+            let ClipSource::Media(id) = c.source else { continue };
+            let before = i.checked_sub(1).map(|i| &t.clips[i]).filter(|p| p.end() == c.start);
+            // A transition shows it earlier.
+            let lead = before.and_then(|p| Some((p, c.trans_in.as_ref().or(p.trans_out.as_ref())?))).map_or(0, |(p, tr)| tr.duration.min(2 * p.duration.min(c.duration)).max(1) / 2);
+            let first = c.start - lead;
+            if first > soon {
+                break;
+            }
+            if c.disabled || first <= at || before.is_some_and(|p| c.continues(p)) {
+                continue;
+            }
+            let Some(m) = ed.project.media(id).filter(|m| matches!(m.kind, MediaKind::Video | MediaKind::Image) && m.width > 0 && m.height > 0) else { continue };
+            let xf = layer_xf(ed, frame, c, (first - c.start) as f32);
+            ed.frames.prepare(ctx, c.id, media_want(ed, c, m, xf, first, ctx.pixels_per_point(), 0), stream_of(t, c).0.as_u128());
+        }
+    }
 }
 
 fn decode_size(native: [u32; 2], shown_w: f32) -> (u32, u32) {
@@ -682,7 +792,7 @@ fn shape_layer(out: &mut Vec<egui::Shape>, kind: ShapeKind, style: &ShapeStyle, 
             // Solid, or the picture isn't ready yet.
             _ => solid(c1).into_iter().collect(),
         };
-        let cut = mask_cover(&[ScreenMask { path: pts.clone(), invert: style.invert, feather, mask: None }], view);
+        let cut = mask_cover(&[ScreenMask { rings: vec![ScreenRing::of(pts.clone())], invert: style.invert, feather, mask: None }], view);
         out.extend(meshes.iter().map(|m| clip_mesh(m, &cut)).filter(|m| !m.is_empty()).map(egui::Shape::mesh));
     }
     if style.stroke && style.stroke_width > 0.0 {
@@ -736,8 +846,8 @@ fn fill_texture(ctx: &egui::Context, ed: &Editor, clip: &Clip, style: &ShapeStyl
                     index %= len;
                 }
             }
-            let want = crate::preview::Want { path: m.path.clone(), rate: video.then_some((seq.rate.num, seq.rate.den)), index, w, h };
-            ed.frames.get(ctx, clip.id, want).map(|id| FillTex { id, native })
+            let want = crate::preview::Want { path: m.path.clone(), rate: video.then_some((seq.rate.num, seq.rate.den)), index, between: None, w, h };
+            ed.frames.get(ctx, clip.id, want, || crate::preview::Start { stream: clip.id.0.as_u128(), from: vec![] }).map(|id| FillTex { id, native })
         }
         _ => None,
     }
@@ -997,9 +1107,9 @@ pub fn shape_icon(kind: ShapeKind) -> &'static str {
     }
 }
 
-/// The Tray: the picture tools (select, pen, shapes, text), centered in `bar`.
+/// The Tray: the picture tools (select, pen, rotoscope, shapes, text), centered in `bar`.
 pub fn tray(ui: &mut egui::Ui, ed: &mut Editor, bar: Rect) {
-    const W: f32 = 4.0 * 28.0 + 3.0 * 2.0;
+    const W: f32 = 5.0 * 28.0 + 4.0 * 2.0;
     ui.add_space(((bar.width() - W) / 2.0).max(0.0));
     ui.spacing_mut().item_spacing.x = 2.0;
     let tool = |ui: &mut egui::Ui, ed: &mut Editor, t: CanvasTool, glyph: &str, tip: &str| {
@@ -1015,6 +1125,7 @@ pub fn tray(ui: &mut egui::Ui, ed: &mut Editor, bar: Rect) {
     };
     tool(ui, ed, CanvasTool::Select, icon::CURSOR, "Select (V): click the picture to pick a clip, drag to move it");
     tool(ui, ed, CanvasTool::Pen, icon::PEN_NIB, "Pen (G): draw a mask on the selected clip. Keyframe its path in the Inspector");
+    tool(ui, ed, CanvasTool::Roto, icon::USER_FOCUS, "Rotoscope (R): draw around somebody or something, and it is followed through the clip");
     shape_tool_button(ui, ed, bar);
     tool(ui, ed, CanvasTool::Text, icon::TEXT_T, "Text (T): click the picture to type text");
 }
@@ -1116,12 +1227,137 @@ fn shape_tool_button(ui: &mut egui::Ui, ed: &mut Editor, bar: Rect) {
 pub enum CanvasDrag {
     /// Moving a clip: where the press started (sequence px) and the clip's position then.
     MoveClip { clip: Id, start: [f32; 2], from: [f32; 2], key: u64 },
+    /// Pulling a clip's outline: its handle stays under the pointer, the other side in place.
+    Resize { clip: Box<Clip>, handle: Handle, grab: [f32; 2], xf: Xf, key: u64 },
     /// Moving one point of a mask.
     MovePoint { clip: Id, mask: Id, point: usize, key: u64 },
     /// Pulling out the curve handles of the point just placed with the pen.
     PenHandle { clip: Id, mask: Id, point: usize, key: u64 },
     /// Drawing a new shape: where it started, in sequence px.
     DrawShape { start: [f32; 2] },
+}
+
+/// A side or corner of a clip's box.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Handle {
+    /// -1, 0 or 1 across and down: [1, 0] is the right side, [1, 1] the bottom right corner.
+    side: [f32; 2],
+    /// The box, in the clip's own pixels.
+    size: [f32; 2],
+}
+
+impl Handle {
+    fn at(self) -> [f32; 2] {
+        [self.side[0] * self.size[0] / 2.0, self.side[1] * self.size[1] / 2.0]
+    }
+}
+
+/// The handles of a clip's outline: a shape's sides and corners (a line's two ends), the
+/// corners of a picture or text, which scale it.
+fn handles(clip: &Clip, xf: Xf, hits: &[Hit]) -> Vec<Handle> {
+    const CORNERS: [[f32; 2]; 4] = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+    const SIDES: [[f32; 2]; 4] = [[0.0, -1.0], [1.0, 0.0], [0.0, 1.0], [-1.0, 0.0]];
+    let (size, sides): ([f32; 2], Vec<[f32; 2]>) = match &clip.source {
+        // A morphing shape isn't the size its settings say.
+        ClipSource::Shape { .. } if clip.effects.iter().any(|e| e.enabled && e.kind == halos_core::SHAPE_MORPH) => return vec![],
+        ClipSource::Shape { kind: ShapeKind::Line, style } => ([style.width, style.height], vec![CORNERS[0], CORNERS[2]]),
+        ClipSource::Shape { style, .. } => ([style.width, style.height], CORNERS.into_iter().chain(SIDES).collect()),
+        ClipSource::Media(_) | ClipSource::Title { .. } => {
+            let Some(o) = hits.iter().find(|h| h.clip == clip.id).map(|h| &h.outline).filter(|o| o.len() == 4) else { return vec![] };
+            let k = xf.k.max(1e-6);
+            ([o[0].distance(o[1]) / k, o[1].distance(o[2]) / k], CORNERS.to_vec())
+        }
+        _ => return vec![],
+    };
+    sides.into_iter().map(|side| Handle { side, size }).collect()
+}
+
+/// The handle of the selected clip under `pos`. A shape can be pulled anywhere on its
+/// outline.
+fn handle_at(ed: &Editor, frame: Rect, clip: &Clip, rel: Frame, hits: &[Hit], pos: Pos2) -> Option<(Handle, Xf)> {
+    if ed.picked_mask().is_some() {
+        return None;
+    }
+    let xf = layer_xf(ed, frame, clip, rel as f32);
+    let all = handles(clip, xf, hits);
+    let near = |h: &&Handle| xf.to_screen(h.at()).distance(pos);
+    if let Some(h) = all.iter().filter(|h| near(h) <= GRAB).min_by(|a, b| near(a).total_cmp(&near(b))) {
+        return Some((*h, xf));
+    }
+    let ClipSource::Shape { kind, .. } = &clip.source else { return None };
+    let (size, hit) = (all.first()?.size, hits.iter().find(|h| h.clip == clip.id)?);
+    if *kind == ShapeKind::Line || !hit.on_edge(pos) {
+        return None;
+    }
+    // The way from the middle says which side, or corner, is pulled.
+    let q = xf.to_layer(pos);
+    let n = [q[0] / (size[0] / 2.0).max(1e-3), q[1] / (size[1] / 2.0).max(1e-3)];
+    let side = if *kind == ShapeKind::Rectangle {
+        if n[0].abs() > n[1].abs() { [n[0].signum(), 0.0] } else { [0.0, n[1].signum()] }
+    } else {
+        let most = n[0].abs().max(n[1].abs());
+        n.map(|v| if v.abs() > most * 0.42 { v.signum() } else { 0.0 })
+    };
+    Some((Handle { side, size }, xf))
+}
+
+/// The clip with `handle` pulled to `to` (its own pixels), the opposite side in place.
+/// `unit`: screen pixels per sequence pixel. `even`: a shape keeps its proportions.
+fn resized(clip: &Clip, handle: Handle, to: [f32; 2], xf: Xf, unit: f32, rel: Frame, even: bool) -> Clip {
+    let mut c = clip.clone();
+    let (side, size, at) = (handle.side, handle.size, handle.at());
+    let anchor = [-at[0], -at[1]];
+    let middle: [f32; 2];
+    match &mut c.source {
+        ClipSource::Shape { kind, style } => {
+            let mut new: [f32; 2] = std::array::from_fn(|i| if side[i] == 0.0 { size[i] } else { (to[i] - anchor[i]) * side[i] });
+            if *kind != ShapeKind::Line {
+                if even {
+                    let k = [0, 1].into_iter().filter(|i| side[*i] != 0.0).map(|i| new[i] / size[i].max(1e-3)).fold(0.0f32, f32::max);
+                    new = size.map(|s| s * k);
+                }
+                new = new.map(|v| v.max(1.0));
+            }
+            new = new.map(f32::round);
+            (style.width, style.height) = (new[0], new[1]);
+            middle = std::array::from_fn(|i| if side[i] == 0.0 { 0.0 } else { anchor[i] + side[i] * new[i] / 2.0 });
+        }
+        _ => {
+            let way = [at[0] - anchor[0], at[1] - anchor[1]];
+            let k = ((to[0] - anchor[0]) * way[0] + (to[1] - anchor[1]) * way[1]) / (way[0] * way[0] + way[1] * way[1]).max(1e-3);
+            let old = clip.transform.scale.at(rel as f32);
+            let new = ((old * k).clamp(1.0, 1000.0) * 10.0).round() / 10.0;
+            c.transform.scale.set_at(rel, new);
+            let k = new / old.max(1e-3);
+            middle = anchor.map(|a| a * (1.0 - k));
+        }
+    }
+    let (s, cos) = xf.rot.sin_cos();
+    let k = xf.k / unit.max(1e-6);
+    let by = [(middle[0] * cos - middle[1] * s) * k, (middle[0] * s + middle[1] * cos) * k];
+    for (p, by) in [&mut c.transform.pos_x, &mut c.transform.pos_y].into_iter().zip(by) {
+        if by != 0.0 {
+            p.set_at(rel, ((p.at(rel as f32) + by) * 10.0).round() / 10.0);
+        }
+    }
+    c
+}
+
+/// The pointer over a handle: an arrow along the way it pulls.
+fn resize_cursor(h: Handle, xf: Xf) -> egui::CursorIcon {
+    use egui::CursorIcon as C;
+    let d = xf.to_screen(h.at()) - xf.center;
+    let d = if h.side[0] == 0.0 || h.side[1] == 0.0 { Vec2::angled(h.side[1].atan2(h.side[0]) + xf.rot) } else { d.normalized() };
+    let eighth = (d.y.atan2(d.x) / std::f32::consts::FRAC_PI_4).round() as i32;
+    // A wide box's corners still get the slanted arrow.
+    let slanted = h.side[0] != 0.0 && h.side[1] != 0.0 && xf.rot.abs() < 0.2;
+    match eighth.rem_euclid(4) {
+        _ if slanted => if h.side[0] * h.side[1] > 0.0 { C::ResizeNwSe } else { C::ResizeNeSw },
+        0 => C::ResizeHorizontal,
+        1 => C::ResizeNwSe,
+        2 => C::ResizeVertical,
+        _ => C::ResizeNeSw,
+    }
 }
 
 /// Text being typed with the text tool, before it becomes (or updates) a title.
@@ -1137,7 +1373,7 @@ pub struct TextDraft {
 }
 
 /// The selected clip if it can be edited on the canvas: (clip, rel frame).
-fn editable_selected(ed: &Editor) -> Option<(Clip, Frame)> {
+pub fn editable_selected(ed: &Editor) -> Option<(Clip, Frame)> {
     let id = ed.single_selected()?;
     let (t, c) = ed.seq().find_clip(id)?;
     if t.kind != TrackKind::Video || t.locked {
@@ -1150,7 +1386,7 @@ fn editable_selected(ed: &Editor) -> Option<(Clip, Frame)> {
     Some((c.clone(), at - c.start))
 }
 
-fn fresh_key(ui: &egui::Ui) -> u64 {
+pub fn fresh_key(ui: &egui::Ui) -> u64 {
     egui::Id::unique(("canvas_edit", ui.input(|i| i.time).to_bits())).value()
 }
 
@@ -1167,6 +1403,9 @@ fn point_at(ed: &Editor, frame: Rect, clip: &Clip, rel: Frame, pos: Pos2) -> Opt
 fn mask_line_at(ed: &Editor, frame: Rect, clip: &Clip, rel: Frame, pos: Pos2) -> Option<Id> {
     let xf = layer_xf(ed, frame, clip, rel as f32);
     clip.masks.iter().rev().find_map(|m| {
+        if m.roto.is_some() {
+            return crate::panels::roto::on_line(clip, m, rel as f32, xf, pos).then_some(m.id);
+        }
         let path = m.path.at(rel as f32);
         let mut pts: Vec<Pos2> = path.flatten(CURVE_STEPS).into_iter().map(|q| xf.to_screen(q)).collect();
         if path.closed && let Some(&first) = pts.first() {
@@ -1246,6 +1485,9 @@ fn edit_mask(ed: &mut Editor, mut clip: Clip, mask: Id, rel: Frame, key: u64, f:
 
 /// Handles presses, drags and releases on the picture for the current tool.
 pub fn interact(ui: &mut egui::Ui, ed: &mut Editor, frame: Rect, resp: &egui::Response, hits: &[Hit]) {
+    if ed.canvas_tool == CanvasTool::Roto {
+        return crate::panels::roto::interact(ui, ed, frame, resp);
+    }
     let (pressed, released, shift) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_released(), i.modifiers.shift));
     let pointer = ui.input(|i| i.pointer.interact_pos());
 
@@ -1332,6 +1574,19 @@ pub fn interact(ui: &mut egui::Ui, ed: &mut Editor, frame: Rect, resp: &egui::Re
         CanvasTool::Pen if resp.hovered() => pen_cursor(ui, pointer),
         CanvasTool::Shape if resp.hovered() => ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair),
         CanvasTool::Text if resp.hovered() => ui.ctx().set_cursor_icon(egui::CursorIcon::Text),
+        CanvasTool::Select => {
+            let over = match &ed.canvas_drag {
+                Some(CanvasDrag::Resize { handle, xf, .. }) => Some((*handle, *xf)),
+                None if resp.hovered() && !ed.playing => pointer.and_then(|pos| {
+                    let (clip, rel) = editable_selected(ed)?;
+                    handle_at(ed, frame, &clip, rel, hits, pos)
+                }),
+                _ => None,
+            };
+            if let Some((h, xf)) = over {
+                ui.ctx().set_cursor_icon(resize_cursor(h, xf));
+            }
+        }
         _ => {}
     }
 }
@@ -1387,6 +1642,16 @@ fn press(ui: &egui::Ui, ed: &mut Editor, frame: Rect, hits: &[Hit], pos: Pos2) {
             ed.selected_mask = Some((clip.id, mask));
             return;
         }
+        // The outline of the selected clip: resize it.
+        if ed.canvas_tool == CanvasTool::Select
+            && let Some((handle, xf)) = handle_at(ed, frame, &clip, rel, hits, pos)
+        {
+            let (q, at) = (xf.to_layer(pos), handle.at());
+            // Along a side only the distance from it counts.
+            let grab = std::array::from_fn(|i| if handle.side[i] == 0.0 { 0.0 } else { at[i] - q[i] });
+            ed.canvas_drag = Some(CanvasDrag::Resize { clip: Box::new(clip), handle, grab, xf, key });
+            return;
+        }
     }
     match ed.canvas_tool {
         CanvasTool::Select => {
@@ -1412,7 +1677,7 @@ fn press(ui: &egui::Ui, ed: &mut Editor, frame: Rect, hits: &[Hit], pos: Pos2) {
         CanvasTool::Shape => ed.canvas_drag = Some(CanvasDrag::DrawShape { start: to_seq(ed, frame, pos) }),
         // Text opens on release (see `interact`): opening it on press would lose the
         // keyboard focus as the click finishes.
-        CanvasTool::Text => {}
+        CanvasTool::Text | CanvasTool::Roto => {}
     }
 }
 
@@ -1508,6 +1773,19 @@ fn dragging(ed: &mut Editor, frame: Rect, drag: CanvasDrag, pos: Pos2, shift: bo
                     pt.pos = q;
                 }
             });
+        }
+        CanvasDrag::Resize { clip, handle, grab, xf, key } => {
+            if ed.seq().find_clip(clip.id).is_none_or(|(t, _)| t.locked) {
+                return;
+            }
+            let rel = (ed.playhead_frame() - clip.start).clamp(0, (clip.duration - 1).max(0));
+            let q = xf.to_layer(pos);
+            let new = resized(&clip, handle, [q[0] + grab[0], q[1] + grab[1]], xf, px(ed, frame), rel, shift);
+            ed.status = match &new.source {
+                ClipSource::Shape { style, .. } => format!("{:.0} × {:.0}", style.width.abs(), style.height.abs()),
+                _ => format!("{:.1} %", new.transform.scale.at(rel as f32)),
+            };
+            ed.edit_merging(Edit::ReplaceClip { clip: new }, Some(key));
         }
         CanvasDrag::DrawShape { .. } => {}
     }
@@ -1621,9 +1899,23 @@ pub fn overlay(ui: &mut egui::Ui, ed: &mut Editor, frame: Rect, area: Rect, hits
                 } else {
                     p.add(egui::Shape::line(h.outline.clone(), stroke));
                 }
+                if ed.canvas_tool == CanvasTool::Select && !t.locked {
+                    let xf = layer_xf(ed, frame, c, rel);
+                    for h in handles(c, xf, hits) {
+                        let r = Rect::from_center_size(xf.to_screen(h.at()), vec2(7.0, 7.0));
+                        p.rect(r, CornerRadius::same(1), Color32::WHITE, Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Outside);
+                    }
+                }
             }
             let xf = layer_xf(ed, frame, c, rel);
             for m in &c.masks {
+                if m.roto.is_some() {
+                    // With its own tool it is drawn in full, below.
+                    if ed.canvas_tool != CanvasTool::Roto && ed.picked_mask().is_some_and(|(_, pm)| pm == m.id) {
+                        crate::panels::roto::thin(&p, c, m, rel, xf, Stroke::new(1.5, Color32::from_rgb(255, 214, 10)));
+                    }
+                    continue;
+                }
                 let path = m.path.at(rel);
                 let pts: Vec<Pos2> = path.flatten(CURVE_STEPS).into_iter().map(|q| xf.to_screen(q)).collect();
                 // The picked mask is drawn bolder; the others fade while one is picked.
@@ -1661,6 +1953,9 @@ pub fn overlay(ui: &mut egui::Ui, ed: &mut Editor, frame: Rect, area: Rect, hits
                 }
             }
         }
+    }
+    if ed.canvas_tool == CanvasTool::Roto {
+        crate::panels::roto::overlay(ui, ed, &p, frame, area);
     }
     // Shape being drawn.
     if let (Some(CanvasDrag::DrawShape { start }), Some(ptr)) = (&ed.canvas_drag, pointer) {
@@ -1821,8 +2116,32 @@ mod tests {
     fn cover_of(path: &[Pos2], invert: bool, feather: f32, bounds: Rect) -> Vec<MaskTri> {
         let mut m = Mask::new("m");
         m.invert = invert;
-        let sm = ScreenMask { path: path.to_vec(), invert: m.invert, mask: Some(&m), feather };
+        let sm = ScreenMask { rings: vec![ScreenRing::of(path.to_vec())], invert: m.invert, mask: Some(&m), feather };
         mask_cover(&[sm], bounds)
+    }
+
+    #[test]
+    fn rotoscopes_have_holes_and_edges_of_different_softness() {
+        let bounds = Rect::from_min_max(pos2(0.0, 0.0), pos2(200.0, 200.0));
+        let sq = |a: f32, b: f32| vec![pos2(a, a), pos2(b, a), pos2(b, b), pos2(a, b)];
+        let all = sq(0.0, 200.0);
+        let mesh = polygon_mesh(&all, Color32::WHITE).unwrap();
+        let area = |soft: f32, invert: bool| {
+            let rings = vec![ScreenRing { path: sq(50.0, 150.0), soft: vec![soft; 4], hole: false }, ScreenRing { path: sq(90.0, 110.0), soft: vec![soft; 4], hole: true }];
+            let cut = clip_mesh(&mesh, &mask_cover(&[ScreenMask { rings, invert, mask: None, feather: 0.0 }], bounds));
+            // How much of the picture is there, with what is half there counted half.
+            cut.indices
+                .chunks_exact(3)
+                .map(|t| {
+                    let v = [0, 1, 2].map(|k| cut.vertices[t[k] as usize]);
+                    ((v[1].pos - v[0].pos).x * (v[2].pos - v[0].pos).y - (v[1].pos - v[0].pos).y * (v[2].pos - v[0].pos).x).abs() / 2.0 * v.iter().map(|v| v.color.a() as f32).sum::<f32>() / 765.0
+                })
+                .sum::<f32>()
+        };
+        assert!((area(0.0, false) - 9600.0).abs() < 30.0, "{}", area(0.0, false));
+        assert!((area(0.0, true) - 30400.0).abs() < 30.0, "{}", area(0.0, true));
+        // Soft edges fade to both sides alike, around the hole too.
+        assert!((area(8.0, false) - 9600.0).abs() < 120.0, "{}", area(8.0, false));
     }
 
     #[test]
@@ -1904,6 +2223,45 @@ mod tests {
 
     fn editor() -> Editor {
         Editor::new(halos_core::Project::new("T"))
+    }
+
+    #[test]
+    fn pulling_an_outline_resizes_and_keeps_the_other_side() {
+        let mut ed = editor();
+        let frame = Rect::from_min_size(pos2(100.0, 50.0), vec2(960.0, 540.0));
+        let mut c = Clip::new("r", ClipSource::Shape { kind: ShapeKind::Rectangle, style: ShapeStyle::new(ShapeKind::Rectangle, 400.0, 200.0) }, 0, 60);
+        c.transform.scale = 50.0.into();
+        c.transform.rotation = 30.0.into();
+        c.transform.pos_x = 120.0.into();
+        let t = Track::new(TrackKind::Video, "V9");
+        let (id, tid) = (c.id, t.id);
+        assert!(ed.edit(Edit::Batch(vec![Edit::AddTrack { track: t }, Edit::AddClip { track: tid, clip: c }])));
+        ed.select_only(id);
+        let get = |ed: &Editor| ed.seq().find_clip(id).unwrap().1.clone();
+        let size = |c: &Clip| if let ClipSource::Shape { style, .. } = &c.source { [style.width, style.height] } else { panic!() };
+        let corner = |ed: &Editor, sx: f32, sy: f32| {
+            let c = get(ed);
+            let s = size(&c);
+            layer_xf(ed, frame, &c, 0.0).to_screen([sx * s[0] / 2.0, sy * s[1] / 2.0])
+        };
+        for (side, grow) in [([1.0, 0.0], [100.0, 0.0]), ([0.0, -1.0], [0.0, 60.0]), ([-1.0, 1.0], [80.0, -40.0])] {
+            let old = get(&ed);
+            let xf = layer_xf(&ed, frame, &old, 0.0);
+            let s = size(&old);
+            // Along a side it can be taken anywhere, not only at its middle.
+            let along = |i: usize| if side[i] == 0.0 { s[i] * 0.3 } else { side[i] * s[i] / 2.0 };
+            let from = xf.to_screen([along(0), along(1)]);
+            let hit = Hit::new(id, [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]].map(|q| corner(&ed, q[0], q[1])).to_vec(), true);
+            let (handle, _) = handle_at(&ed, frame, &old, 0, &[hit], from).expect("on the outline");
+            assert_eq!(handle.side, side);
+            let (q, at) = (xf.to_layer(from), handle.at());
+            let grab = std::array::from_fn(|i| if side[i] == 0.0 { 0.0 } else { at[i] - q[i] });
+            let fixed = corner(&ed, -side[0], -side[1]);
+            let to = xf.to_screen([along(0) + side[0] * grow[0], along(1) + side[1] * grow[1]]);
+            dragging(&mut ed, frame, CanvasDrag::Resize { clip: Box::new(old), handle, grab, xf, key: 7 }, to, false);
+            assert_eq!(size(&get(&ed)), [s[0] + grow[0], s[1] + grow[1]], "{side:?}");
+            assert!(corner(&ed, -side[0], -side[1]).distance(fixed) < 0.2, "{side:?}: the other side moved");
+        }
     }
 
     #[test]

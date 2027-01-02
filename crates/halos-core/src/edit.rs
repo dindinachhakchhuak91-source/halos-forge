@@ -112,11 +112,11 @@ fn split_clip(clip: &mut Clip, at: Frame) -> Clip {
     right.id = Id::new();
     right.start = at;
     right.duration = clip.duration - offset;
-    right.source_in = clip.source_in_for(at, clip.end());
+    (right.source_in, right.source_part) = clip.source_in_for(at, clip.end());
     right.shift_keys(-offset);
     right.gain_keys.retain(|k| k.at >= 0);
     right.trans_in = None;
-    clip.source_in = clip.source_in_for(clip.start, at);
+    (clip.source_in, clip.source_part) = clip.source_in_for(clip.start, at);
     clip.duration = offset;
     clip.gain_keys.retain(|k| k.at < offset);
     clip.trans_out = None;
@@ -147,7 +147,8 @@ fn retime(seq: &mut Sequence, to: FrameRate) {
             let (s, e) = (r(c.start), r(c.end()));
             c.start = s;
             c.duration = (e - s).max(1);
-            c.source_in = r(c.source_in);
+            c.source_in = ((c.source_in as f64 + c.source_part as f64) * f).round() as Frame;
+            c.source_part = 0.0;
             c.scale_keys(f);
             for tr in [&mut c.trans_in, &mut c.trans_out].into_iter().flatten() {
                 tr.duration = r(tr.duration).max(1);
@@ -265,7 +266,7 @@ pub fn apply(seq: &mut Sequence, edit: &Edit) -> Result<(), EditError> {
                 return Err(EditError::OutOfRange);
             }
             let c = &t.clips[ci];
-            let new_in = c.source_in_for(*new_start, *new_end);
+            let (new_in, new_part) = c.source_in_for(*new_start, *new_end);
             if new_in < 0 {
                 return Err(EditError::OutOfRange);
             }
@@ -275,7 +276,7 @@ pub fn apply(seq: &mut Sequence, edit: &Edit) -> Result<(), EditError> {
             let c = &mut seq.tracks[ti].clips[ci];
             let shift = new_start - c.start;
             c.shift_keys(-shift);
-            c.source_in = new_in;
+            (c.source_in, c.source_part) = (new_in, new_part);
             c.start = *new_start;
             c.duration = new_end - new_start;
         }
@@ -985,7 +986,7 @@ mod tests {
     fn transitions_center_on_cuts_and_stay_inside_free_edges() {
         use crate::model::{Shown, Transition};
         let mut t = Track::new(TrackKind::Video, "V1");
-        let tr = |d| Some(Transition { kind: "wipe".into(), duration: d, params: vec![] });
+        let tr = |d| Some(Transition { kind: "wipe".into(), duration: d, params: vec![], pace: Default::default() });
         let (mut a, mut b) = (clip(10, 40), clip(50, 40));
         a.trans_in = tr(10);
         b.trans_in = tr(20);
@@ -999,6 +1000,11 @@ mod tests {
         assert!(matches!(at(59), Some(Shown::Transition { t, .. }) if t > 0.9));
         assert!(matches!(at(60), Some(Shown::Clip(c)) if c.id == b.id));
         assert!(matches!(at(85), Some(Shown::Transition { to: None, .. })));
+        // Its pace changes how far it is, not when it plays.
+        for p in crate::model::Pace::ALL {
+            assert_eq!((p.at(0.0), p.at(1.0)), (0.0, 1.0));
+            assert!((0..20).all(|i| p.at(i as f32 / 20.0) < p.at((i + 1) as f32 / 20.0)), "{p:?}");
+        }
     }
 
     #[test]

@@ -4,6 +4,9 @@
 use crate::cache::{BLOCK_SECS, Blocks, Key};
 use crate::plan::AudioPart;
 
+/// Of a sample: times that should be equal differ by less, so that clips join exactly.
+const TINY: f64 = 1e-4;
+
 /// Adds `parts` into `out` (stereo interleaved, `rate` Hz), starting at mix time `t0`
 /// seconds. Parts whose block isn't decoded yet stay silent, and that block's key is
 /// added to `want`. A clip at another speed is resampled (its pitch changes with it).
@@ -13,8 +16,8 @@ pub fn render(parts: &[AudioPart], blocks: &mut Blocks, rate: u32, t0: f64, out:
     let per_block = BLOCK_SECS as u64 * rate as u64;
     for p in parts {
         let (a, b) = (p.start_secs(), p.start_secs() + p.mix_secs());
-        let i0 = ((a - t0) * r).ceil().max(0.0) as usize;
-        let i1 = (((b - t0) * r).ceil().max(0.0) as usize).min(n);
+        let i0 = ((a - t0) * r - TINY).ceil().max(0.0) as usize;
+        let i1 = (((b - t0) * r - TINY).ceil().max(0.0) as usize).min(n);
         let speed = p.rate();
         let mut cur: Option<(u64, crate::cache::Block)> = None;
         let mut missing: Option<u64> = None;
@@ -25,7 +28,7 @@ pub fn render(parts: &[AudioPart], blocks: &mut Blocks, rate: u32, t0: f64, out:
                 g = 10f32.powf(p.gain_db(into) / 20.0);
             }
             let f = (p.source_secs + into) * r;
-            let idx = f.floor().max(0.0) as u64;
+            let idx = (f + TINY).floor().max(0.0) as u64;
             let (bi, off) = (idx / per_block, (idx % per_block) as usize);
             if missing == Some(bi) {
                 continue;
@@ -49,7 +52,7 @@ pub fn render(parts: &[AudioPart], blocks: &mut Blocks, rate: u32, t0: f64, out:
             }
             let (mut l, mut rr) = (blk[off * 2], blk[off * 2 + 1]);
             if speed != 1.0 && off * 2 + 3 < blk.len() {
-                let t = (f - idx as f64) as f32;
+                let t = (f - idx as f64).max(0.0) as f32;
                 l += (blk[off * 2 + 2] - l) * t;
                 rr += (blk[off * 2 + 3] - rr) * t;
             }
@@ -142,7 +145,7 @@ mod tests {
         let wav = dir.join("tone.wav");
         crate::tone_wav(&wav, 6.0, 0.5);
         // Starts 0.5 s into the mix at -6 dB; a 6 s file crosses a block boundary.
-        let part = AudioPart { path: wav.to_string_lossy().into_owned(), source_secs: 0.0, secs: 6.0, delay_ms: 500, volume_db: -6.0, speed: 100.0, ..Default::default() };
+        let part = AudioPart { path: wav.to_string_lossy().into_owned(), source_secs: 0.0, secs: 6.0, delay_ms: 500.0, volume_db: -6.0, speed: 100.0, ..Default::default() };
         let l = levels(std::slice::from_ref(&part), 0.0, 6.5, 0.5);
         assert_eq!(l.len(), 13);
         assert_eq!(l[0].peak_db, -120.0, "silent before the clip: {l:?}");
@@ -161,5 +164,43 @@ mod tests {
         let l = levels(&[fade], 0.5, 3.5, 1.0);
         assert!(l[0].rms_db > l[1].rms_db + 15.0 && l[1].rms_db > l[2].rms_db + 15.0, "{l:?}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_split_clip_sounds_as_if_it_was_whole() {
+        use halos_core::{Clip, ClipSource, Edit, MediaItem, MediaKind, Sequence, Track, TrackKind};
+        if !halos_media::ffmpeg::available() {
+            return;
+        }
+        let wav = std::env::temp_dir().join(format!("halos-split-test-{}.wav", std::process::id()));
+        crate::tone_wav(&wav, 4.0, 0.5);
+        let item = MediaItem::new("tone", wav.to_string_lossy(), MediaKind::Audio, "");
+        let mut project = halos_core::Project::new("T");
+        let seq: &mut Sequence = &mut project.sequences[0];
+        let (t, c) = (Track::new(TrackKind::Audio, "A9"), Clip::new("t", ClipSource::Media(item.id), 0, 90));
+        let (tid, id) = (t.id, c.id);
+        let media = [item];
+        halos_core::edit::apply(seq, &Edit::Batch(vec![Edit::AddTrack { track: t }, Edit::AddClip { track: tid, clip: c }])).unwrap();
+        let hear = |seq: &Sequence| {
+            let parts = crate::plan::audio_parts(seq, &media, 0, 90);
+            levels(&parts, 0.0, 3.0, 1.0);
+            let mut blocks = crate::cache::shared().blocks().lock().unwrap();
+            let mut buf = vec![0.0f32; 48000 * 3 * 2];
+            render(&parts, &mut blocks, 48000, 0.0, &mut buf, &mut Vec::new());
+            buf
+        };
+        let whole = hear(seq);
+        for at in [31, 50, 76] {
+            let c = seq.tracks.iter().flat_map(|t| &t.clips).find(|c| c.contains(at)).unwrap().id;
+            halos_core::edit::apply(seq, &Edit::Split { clip: c, at }).unwrap();
+        }
+        // A transition between two halves must not make it swell.
+        let tr = halos_core::Transition { kind: "cross_dissolve".into(), duration: 10, params: vec![], pace: Default::default() };
+        let e = halos_core::ops::set_transition(seq, id, false, Some(tr)).unwrap();
+        halos_core::edit::apply(seq, &e).unwrap();
+        let split = hear(seq);
+        let worst = whole.iter().zip(&split).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(whole.iter().any(|v| v.abs() > 0.4) && worst < 1e-3, "off by {worst}");
+        std::fs::remove_file(&wav).ok();
     }
 }

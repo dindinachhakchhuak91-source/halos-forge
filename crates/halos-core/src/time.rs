@@ -34,6 +34,22 @@ impl FrameRate {
         FrameRate { num: fps.clamp(*Self::ANIMATION_RANGE.start(), *Self::ANIMATION_RANGE.end()), den: 1 }
     }
 
+    /// The exact rate of a video said to have `fps` frames a second (23.976 is 24000/1001).
+    pub fn of_video(fps: f64) -> Option<FrameRate> {
+        if !(1.0..=1000.0).contains(&fps) {
+            return None;
+        }
+        let whole = fps.round();
+        let ntsc = (fps * 1.001).round();
+        Some(if (fps - whole).abs() < 0.001 {
+            FrameRate { num: whole as i64, den: 1 }
+        } else if (fps - ntsc / 1.001).abs() < 0.002 {
+            FrameRate { num: ntsc as i64 * 1000, den: 1001 }
+        } else {
+            FrameRate { num: (fps * 1000.0).round() as i64, den: 1000 }
+        })
+    }
+
     pub fn ratio(self) -> Ratio<i64> {
         Ratio::new(self.num, self.den)
     }

@@ -610,7 +610,9 @@ fn undo(h: &mut dyn Host, args: &Value) -> Result<Value, String> {
         steps.undo().ok_or("Nothing to undo")?
     };
     let (at, now) = (steps.at() + 1, steps.names().nth(steps.at()).unwrap_or_default().to_string());
-    h.project_mut().sound = d;
+    let p = h.project_mut();
+    p.sound = d;
+    p.restore_used_media();
     Ok(json!({ "did": said, "now_at_step": at, "step": now }))
 }
 

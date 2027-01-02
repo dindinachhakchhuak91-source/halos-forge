@@ -23,15 +23,25 @@ fn search_box(ui: &mut egui::Ui, id: &str) -> String {
     q.to_lowercase()
 }
 
-/// The name of what's being dragged follows the pointer.
+/// Starts dragging `payload` with the left button. The others drag nothing (the right one
+/// is for menus).
+pub fn drag_out<T: std::any::Any + Send + Sync>(resp: &egui::Response, payload: T) {
+    if resp.drag_started() && !resp.drag_started_by(egui::PointerButton::Primary) {
+        resp.ctx.stop_dragging();
+    } else {
+        resp.dnd_set_drag_payload(payload);
+    }
+}
+
 /// What was let go of here, if it is a `T`. (Asking egui directly for the wrong type throws
 /// the payload away, so the next question would find nothing.)
 pub fn dropped<T: std::any::Any + Send + Sync>(resp: &egui::Response) -> Option<std::sync::Arc<T>> {
     egui::DragAndDrop::has_payload_of_type::<T>(&resp.ctx).then(|| resp.dnd_release_payload::<T>()).flatten()
 }
 
+/// The name of what's being dragged follows the pointer.
 fn drag_ghost(ui: &egui::Ui, resp: &egui::Response, id: &str, text: String) {
-    if resp.dragged()
+    if resp.dragged_by(egui::PointerButton::Primary)
         && let Some(pos) = ui.ctx().pointer_interact_pos()
     {
         egui::Area::new(egui::Id::unique(("fx_drag_ghost", id)))
@@ -64,7 +74,7 @@ pub fn effects(ui: &mut egui::Ui, ed: &mut Editor) {
                     let button = egui::Button::new(if ready { text } else { text.color(theme::TEXT_DIM) }).frame(false).min_size(egui::vec2(ui.available_width(), 22.0));
                     let resp = ui.add_enabled(ready, button.sense(Sense::click_and_drag()));
                     if ready {
-                        resp.dnd_set_drag_payload(EffectDrag(e.id));
+                        drag_out(&resp, EffectDrag(e.id));
                         drag_ghost(ui, &resp, e.id, format!("{}  {}", icon::MAGIC_WAND, e.name));
                         if resp.on_hover_text(e.about).clicked() {
                             add_effect(ed, e.id);
@@ -137,7 +147,7 @@ pub fn transitions(ui: &mut egui::Ui, ed: &mut Editor) {
     for s in halos_effects::catalog::TRANSITIONS.iter().filter(|s| q.is_empty() || s.name.to_lowercase().contains(&q)) {
         let label = format!("{}  {}", icon::INTERSECT_SQUARE, s.name);
         let resp = ui.add(egui::Button::new(RichText::new(&label).size(12.5)).frame(false).min_size(egui::vec2(ui.available_width(), 22.0)).sense(Sense::click_and_drag()));
-        resp.dnd_set_drag_payload(TransitionDrag(s.id));
+        drag_out(&resp, TransitionDrag(s.id));
         drag_ghost(ui, &resp, s.id, label);
         if resp.on_hover_text(s.about).clicked() {
             ed.add_transition(s.id);

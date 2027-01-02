@@ -11,5 +11,5 @@ mod install;
 mod make;
 mod run;
 
-pub use install::{Progress, install, to_download};
-pub use make::{Job, MAKE, Part, answer, make};
+pub use install::{Part as Download, Progress, RUNTIME, fetch_all, install, to_download};
+pub use make::{Job, MAKE, Part, answer, hear, make, say, talk};

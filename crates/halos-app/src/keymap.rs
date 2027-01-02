@@ -41,6 +41,7 @@ pub enum Action {
     PenTool,
     ShapeTool,
     TextTool,
+    RotoTool,
     ToggleSnapping,
     ZoomIn,
     ZoomOut,
@@ -101,6 +102,7 @@ impl Action {
         Action::PenTool,
         Action::ShapeTool,
         Action::TextTool,
+        Action::RotoTool,
         Action::ToggleSnapping,
         Action::ZoomIn,
         Action::ZoomOut,
@@ -162,6 +164,7 @@ impl Action {
             Action::PenTool => "pen_tool",
             Action::ShapeTool => "shape_tool",
             Action::TextTool => "text_tool",
+            Action::RotoTool => "roto_tool",
             Action::ToggleSnapping => "toggle_snapping",
             Action::ZoomIn => "zoom_in",
             Action::ZoomOut => "zoom_out",
@@ -223,6 +226,7 @@ impl Action {
             Action::PenTool => "Pen Tool (Masks)",
             Action::ShapeTool => "Shape Tool",
             Action::TextTool => "Text Tool",
+            Action::RotoTool => "Rotoscope Tool",
             Action::ToggleSnapping => "Toggle Snapping",
             Action::ZoomIn => "Zoom In",
             Action::ZoomOut => "Zoom Out",
@@ -256,7 +260,7 @@ impl Action {
             Undo | Redo | CopyClips | CutClips | PasteClips | PasteLook | DuplicateClips | FreezeFrame | AddTransition | AddAdjustment | CutAtPlayhead | Delete | RippleDelete | SelectAll | Deselect => "Edit",
             PlayPause | StepBack | StepForward | StepBack10 | StepForward10 | GoToStart | GoToEnd => "Playback",
             SelectionTool | RazorTool | ToggleSnapping | ZoomIn | ZoomOut | ZoomToFit => "Timeline",
-            PenTool | ShapeTool | TextTool => "Tools",
+            PenTool | ShapeTool | TextTool | RotoTool => "Tools",
             GroupLayers | NewFrame | DuplicateFrame | BrushTool | EraserTool | SmudgeTool | FillTool | PathTool | PickColor | LassoTool | TransformTool | HandTool | SwapColor | DeselectArea | InvertArea | DuplicateLayer | MergeDown | MirrorView => "Animation",
             ShowShortcuts => "Help",
         }
@@ -267,7 +271,7 @@ impl Action {
     pub fn place(self) -> Place {
         use Action::*;
         match self {
-            CutAtPlayhead | PasteLook | DuplicateClips | FreezeFrame | AddTransition | AddAdjustment | RippleDelete | SelectionTool | RazorTool | PenTool | ShapeTool | TextTool | ToggleSnapping => Place::Video,
+            CutAtPlayhead | PasteLook | DuplicateClips | FreezeFrame | AddTransition | AddAdjustment | RippleDelete | SelectionTool | RazorTool | PenTool | ShapeTool | TextTool | RotoTool | ToggleSnapping => Place::Video,
             a if a.category() == "Animation" => Place::Animation,
             _ => Place::Everywhere,
         }
@@ -310,6 +314,7 @@ impl Action {
             PenTool => b(Key::G),
             ShapeTool => b(Key::Q),
             TextTool => b(Key::T),
+            RotoTool => b(Key::R),
             ToggleSnapping => b(Key::S),
             ZoomIn => b(Key::Equals),
             ZoomOut => b(Key::Minus),

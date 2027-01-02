@@ -11,9 +11,9 @@ pub fn demo_project() -> Project {
     let seq = &mut p.sequences[0];
 
     let mut bg = Clip::new("Purple Matte", ClipSource::Color { rgba: [44, 26, 92, 255] }, 0, s(6.0));
-    bg.trans_out = Some(Transition { kind: "cross_dissolve".into(), duration: s(1.0), params: vec![] });
+    bg.trans_out = Some(Transition { kind: "cross_dissolve".into(), duration: s(1.0), params: vec![], pace: Default::default() });
     let mut bg2 = Clip::new("Teal Matte", ClipSource::Color { rgba: [16, 92, 96, 255] }, s(6.0), s(6.0));
-    bg2.trans_in = Some(Transition { kind: "wipe".into(), duration: s(1.0), params: vec![] });
+    bg2.trans_in = Some(Transition { kind: "wipe".into(), duration: s(1.0), params: vec![], pace: Default::default() });
     seq.tracks[0].clips = vec![bg, bg2];
 
     let mut title = Clip::new("Title – Halos", ClipSource::Title { text: "Halos".into(), style: TitleStyle::default() }, s(0.5), s(5.0));

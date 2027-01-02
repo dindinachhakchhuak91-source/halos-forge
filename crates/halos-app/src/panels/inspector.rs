@@ -20,6 +20,19 @@ fn multi_selection(ui: &mut egui::Ui, n: usize) {
     ui.label(RichText::new("Drag any of them to move the group. Del deletes, Shift+Del ripple deletes, C cuts them at the playhead, Esc clears the selection.").color(theme::TEXT_DIM));
 }
 
+/// The clip to show: the only one selected, or the clicked side of a video linked to its
+/// sound. Otherwise it says what is selected.
+fn shown_clip(ui: &mut egui::Ui, ed: &Editor) -> Option<Id> {
+    let id = ed.single_selected();
+    if id.is_none() {
+        match ed.selection.len() {
+            0 | 1 => no_selection(ui),
+            n => multi_selection(ui, n),
+        }
+    }
+    id
+}
+
 /// Font families installed here (looked up once).
 fn installed_fonts() -> &'static [&'static str] {
     static FONTS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
@@ -34,10 +47,10 @@ pub fn row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
 }
 
 pub fn ui(ui: &mut egui::Ui, ed: &mut Editor) {
-    if ed.selection.len() > 1 {
-        return multi_selection(ui, ed.selection.len());
+    if let Some((clip, at_start)) = ed.picked_transition() {
+        return crate::panels::look::transition_panel(ui, ed, clip, at_start);
     }
-    let Some(id) = ed.single_selected() else { return no_selection(ui) };
+    let Some(id) = shown_clip(ui, ed) else { return };
     let Some((track, clip)) = ed.seq().find_clip(id) else { return no_selection(ui) };
     let (kind, locked, name) = (track.kind, track.locked, clip.name.clone());
     // Keyframe time of the playhead, relative to the clip start (clamped into the clip).
@@ -362,32 +375,35 @@ fn mask_panel(ui: &mut egui::Ui, ed: &mut Editor, id: Id, mask: Id, rel: halos_c
             row(ui, "Name", |ui| {
                 ui.add(egui::TextEdit::singleline(&mut m.name).desired_width(120.0));
             });
-            row(ui, "Path", |ui| {
-                // Stopwatch: keyframe the path (then every change at the playhead makes
-                // or updates a keyframe).
-                let animated = m.path.is_animated();
-                let sw = egui::Button::new(RichText::new(icon::TIMER).color(if animated { theme::ACCENT_TEXT } else { theme::TEXT_DIM })).frame(false);
-                if ui.add(sw).on_hover_text(if animated { "Stop animating the path" } else { "Animate the path" }).clicked() {
-                    m.path.toggle_animation(rel);
-                }
-                if animated {
-                    let nav = |ui: &mut egui::Ui, glyph: &str, tip: &str, enabled: bool| ui.add_enabled(enabled, egui::Button::new(glyph).frame(false)).on_hover_text(tip).clicked();
-                    if nav(ui, icon::CARET_LEFT, "Previous keyframe", m.path.prev_key(rel).is_some()) {
-                        jump = m.path.prev_key(rel);
+            // A rotoscope has a section of its own.
+            if m.roto.is_none() {
+                row(ui, "Path", |ui| {
+                    // Stopwatch: keyframe the path (then every change at the playhead makes
+                    // or updates a keyframe).
+                    let animated = m.path.is_animated();
+                    let sw = egui::Button::new(RichText::new(icon::TIMER).color(if animated { theme::ACCENT_TEXT } else { theme::TEXT_DIM })).frame(false);
+                    if ui.add(sw).on_hover_text(if animated { "Stop animating the path" } else { "Animate the path" }).clicked() {
+                        m.path.toggle_animation(rel);
                     }
-                    let on_key = m.path.key_index(rel).is_some();
-                    let diamond = RichText::new(if on_key { icon::DIAMOND } else { icon::PLUS }).color(if on_key { theme::ACCENT_TEXT } else { theme::TEXT });
-                    if ui.add(egui::Button::new(diamond).frame(false)).on_hover_text(if on_key { "Remove this keyframe" } else { "Add a keyframe here" }).clicked() {
-                        m.path.toggle_key(rel);
+                    if animated {
+                        let nav = |ui: &mut egui::Ui, glyph: &str, tip: &str, enabled: bool| ui.add_enabled(enabled, egui::Button::new(glyph).frame(false)).on_hover_text(tip).clicked();
+                        if nav(ui, icon::CARET_LEFT, "Previous keyframe", m.path.prev_key(rel).is_some()) {
+                            jump = m.path.prev_key(rel);
+                        }
+                        let on_key = m.path.key_index(rel).is_some();
+                        let diamond = RichText::new(if on_key { icon::DIAMOND } else { icon::PLUS }).color(if on_key { theme::ACCENT_TEXT } else { theme::TEXT });
+                        if ui.add(egui::Button::new(diamond).frame(false)).on_hover_text(if on_key { "Remove this keyframe" } else { "Add a keyframe here" }).clicked() {
+                            m.path.toggle_key(rel);
+                        }
+                        if nav(ui, icon::CARET_RIGHT, "Next keyframe", m.path.next_key(rel).is_some()) {
+                            jump = m.path.next_key(rel);
+                        }
                     }
-                    if nav(ui, icon::CARET_RIGHT, "Next keyframe", m.path.next_key(rel).is_some()) {
-                        jump = m.path.next_key(rel);
-                    }
-                }
-            });
-            let n = m.path.at(rel as f32).points.len();
-            let keys = m.path.keys.len();
-            ui.label(RichText::new(format!("{n} points{}", if keys > 0 { format!(" · {keys} keyframes") } else { String::new() })).size(11.0).color(theme::TEXT_DIM));
+                });
+                let n = m.path.at(rel as f32).points.len();
+                let keys = m.path.keys.len();
+                ui.label(RichText::new(format!("{n} points{}", if keys > 0 { format!(" · {keys} keyframes") } else { String::new() })).size(11.0).color(theme::TEXT_DIM));
+            }
             row(ui, "Invert", |ui| {
                 ui.checkbox(&mut m.invert, "");
             });
@@ -407,6 +423,15 @@ fn mask_panel(ui: &mut egui::Ui, ed: &mut Editor, id: Id, mask: Id, rel: halos_c
             });
         });
     });
+    if c.masks[i].roto.is_some() {
+        egui::CollapsingHeader::new(RichText::new("Rotoscope").strong()).default_open(true).show(ui, |ui| {
+            crate::panels::roto::panel(ui, ed, id, mask, locked);
+        });
+        // It may have been changed there.
+        if ed.seq().find_clip(id).is_none_or(|(_, now)| !now.masks.iter().any(|m| m.id == mask)) {
+            return;
+        }
+    }
     if remove {
         ed.delete_picked_mask();
         return;
@@ -557,10 +582,7 @@ fn light_controls(ui: &mut egui::Ui, ed: &mut Editor, clip: &Clip, fx: &mut halo
 
 pub fn clip_effects(ui: &mut egui::Ui, ed: &mut Editor) {
     use halos_effects::catalog;
-    if ed.selection.len() > 1 {
-        return multi_selection(ui, ed.selection.len());
-    }
-    let Some(id) = ed.single_selected() else { return no_selection(ui) };
+    let Some(id) = shown_clip(ui, ed) else { return };
     let Some((track, clip)) = ed.seq().find_clip(id) else { return no_selection(ui) };
     let (locked, clip) = (track.locked, clip.clone());
     let rel = (ed.playhead_frame() - clip.start).clamp(0, (clip.duration - 1).max(0));
@@ -658,6 +680,9 @@ pub fn clip_effects(ui: &mut egui::Ui, ed: &mut Editor) {
                             }
                         }
                     });
+                }
+                if fx.kind == halos_core::SMOOTH_SLOWMO && clip.speed >= 100.0 && !clip.freeze {
+                    ui.label(RichText::new("Set the clip's Speed below 100 % to see it").size(11.0).color(theme::TEXT_DIM));
                 }
                 if let Some(s) = spec {
                     ui.label(RichText::new(s.about).size(11.0).color(theme::TEXT_DIM));

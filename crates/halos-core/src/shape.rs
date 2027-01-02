@@ -292,6 +292,10 @@ pub struct Mask {
     pub stroke_width: f32,
     #[serde(default = "mask_stroke_color")]
     pub stroke_color: [u8; 4],
+    /// A rotoscope: an outline of circles that follows something through the clip, used in
+    /// place of `path` (see [`crate::roto`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roto: Option<crate::roto::Roto>,
 }
 
 fn mask_fill_color() -> [u8; 4] {
@@ -319,6 +323,7 @@ impl Mask {
             stroke: false,
             stroke_width: mask_stroke_width(),
             stroke_color: mask_stroke_color(),
+            roto: None,
         }
     }
 }

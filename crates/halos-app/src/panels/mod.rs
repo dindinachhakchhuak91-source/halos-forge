@@ -35,6 +35,7 @@ pub mod inspector;
 pub mod look;
 pub mod media;
 pub mod monitor;
+pub mod roto;
 pub mod shortcuts;
 
 use egui::RichText;

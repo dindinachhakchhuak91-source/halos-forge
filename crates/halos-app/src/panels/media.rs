@@ -64,6 +64,19 @@ pub fn import_dialog(ed: &mut Editor) {
 #[derive(Debug, Clone)]
 pub struct FolderDrag(pub String);
 
+/// Something the Media tab asks about before deleting it.
+pub struct Deleting {
+    target: Target,
+    title: String,
+    text: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Target {
+    Media(Id),
+    Folder(String),
+}
+
 /// Folder changes asked for while drawing, applied once drawing is done.
 enum Op {
     Open(String),
@@ -71,7 +84,7 @@ enum Op {
     StartRename(String),
     Rename(String, String),
     CancelRename,
-    Delete(String),
+    Delete(Target),
     MoveFolder(String, String),
     MoveMedia(Id, String),
     /// Swap a media item's file for this one (its compressed copy), keeping every edit.
@@ -156,16 +169,10 @@ fn apply(ctx: &egui::Context, ed: &mut Editor, op: Op) {
                 Err(e) => ed.status = format!("Can't rename folder: {e}"),
             }
         }
-        Op::Delete(p) => match ed.project.delete_folder(&p) {
-            Ok(moved) => {
-                if folders::is_within(&ed.folder, &p) {
-                    ed.folder = folders::parent(&p).to_string();
-                }
-                let up = folder_label(folders::parent(&p));
-                ed.status = if moved > 0 { format!("Deleted folder {} — {moved} item(s) moved to {up}", folder_label(&p)) } else { format!("Deleted folder {}", folder_label(&p)) };
-                ed.dirty = true;
-            }
-            Err(e) => ed.status = format!("Can't delete folder: {e}"),
+        // Asks first when more goes than what was clicked.
+        Op::Delete(target) => match warning(&ed.project, &target) {
+            Some((title, text)) => ed.deleting = Some(Deleting { target, title, text }),
+            None => delete(ctx, ed, target),
         },
         Op::MoveFolder(from, into) => match ed.project.move_folder(&from, &into) {
             Ok(to) if to != from => {
@@ -206,6 +213,76 @@ fn apply(ctx: &egui::Context, ed: &mut Editor, op: Op) {
     }
 }
 
+/// The title and text to ask with before deleting `target`; `None` if nothing else goes.
+fn warning(p: &halos_core::Project, target: &Target) -> Option<(String, String)> {
+    let (name, ids) = match target {
+        Target::Media(id) => (p.media(*id)?.name.as_str(), vec![*id]),
+        Target::Folder(path) => (folders::name(path), p.media_within(path)),
+    };
+    let used = p.media_use(&ids);
+    let mut text = match (target, ids.len()) {
+        (Target::Folder(_), 0) => return None,
+        (Target::Folder(_), 1) => "The file inside is deleted with it.".to_string(),
+        (Target::Folder(_), n) => format!("The {n} files inside are deleted with it."),
+        (Target::Media(_), _) if !used.any() => return None,
+        (Target::Media(_), _) => "It is in use.".to_string(),
+    };
+    if used.any() {
+        text += &format!(" This also removes {} from your project.", used.text());
+    }
+    Some((format!("Delete \"{name}\"?"), text + "\n\nFiles on your disk aren't touched."))
+}
+
+/// Deletes media or a folder (through the AI's tools for it).
+fn delete(ctx: &egui::Context, ed: &mut Editor, target: Target) {
+    let (ids, name) = match &target {
+        Target::Media(id) => (vec![*id], ed.project.media(*id).map(|m| m.name.clone()).unwrap_or_default()),
+        Target::Folder(path) => (ed.project.media_within(path), format!("folder {}", folder_label(path))),
+    };
+    let done = match &target {
+        Target::Media(id) => crate::agent::run_tool(ed, ctx, "delete_media", &serde_json::json!({ "media": [id.0.to_string()], "confirm": true })),
+        Target::Folder(path) => crate::agent::run_tool(ed, ctx, "delete_folder", &serde_json::json!({ "path": path, "confirm": true })),
+    };
+    if let Err(e) = done {
+        ed.status = format!("Can't delete: {e}");
+        return;
+    }
+    for id in ids {
+        ed.thumbs.forget(id);
+        ed.waves.forget(id);
+    }
+    if let Target::Folder(path) = &target
+        && folders::is_within(&ed.folder, path)
+    {
+        ed.folder = folders::parent(path).to_string();
+    }
+    ed.status = format!("Deleted {name}");
+}
+
+/// Asks before deleting something that takes more along.
+fn delete_prompt(ctx: &egui::Context, ed: &mut Editor) {
+    let Some(d) = &ed.deleting else { return };
+    let frame = egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::BORDER)).corner_radius(10).inner_margin(20);
+    let modal = egui::Modal::new(egui::Id::unique("delete_media_prompt")).frame(frame).show(ctx, |ui| {
+        ui.set_width(320.0);
+        ui.add(egui::Label::new(RichText::new(&d.title).size(16.0).strong()).wrap());
+        ui.add_space(4.0);
+        ui.add(egui::Label::new(RichText::new(&d.text).color(theme::TEXT_DIM)).wrap());
+        ui.add_space(14.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+            let yes = ui.add(egui::Button::new(RichText::new("Delete").strong().color(Color32::WHITE)).fill(theme::ACCENT).min_size(vec2(80.0, 28.0))).clicked();
+            let no = ui.add(egui::Button::new("Cancel").min_size(vec2(70.0, 28.0))).clicked();
+            (yes || no).then_some(yes)
+        })
+        .inner
+    });
+    let Some(yes) = modal.inner.or(modal.should_close().then_some(false)) else { return };
+    let d = ed.deleting.take().expect("asked above");
+    if yes {
+        delete(ctx, ed, d.target);
+    }
+}
+
 pub fn ui(ui: &mut egui::Ui, ed: &mut Editor) {
     // A project was just opened: show its folders as they were saved.
     if std::mem::take(&mut ed.restore_media_view) {
@@ -243,6 +320,7 @@ pub fn ui(ui: &mut egui::Ui, ed: &mut Editor) {
     for op in ops {
         apply(&ctx, ed, op);
     }
+    delete_prompt(&ctx, ed);
 }
 
 /// "Project › Footage › Interviews", each part clickable.
@@ -362,8 +440,8 @@ fn folder_row(ui: &mut egui::Ui, ed: &mut Editor, path: &str, ops: &mut Vec<Op>)
     // put a drag-only layer over it that swallowed right-clicks and double-clicks.)
     let resp = ui.add(egui::Button::selectable(selected, label).sense(Sense::click_and_drag()));
     if !path.is_empty() {
-        resp.dnd_set_drag_payload(FolderDrag(path.to_string()));
-        if resp.dragged()
+        super::browser::drag_out(&resp, FolderDrag(path.to_string()));
+        if resp.dragged_by(egui::PointerButton::Primary)
             && let Some(pos) = ui.ctx().pointer_interact_pos()
         {
             // The folder name follows the pointer while it is dragged.
@@ -397,8 +475,8 @@ fn folder_menu(resp: &egui::Response, path: &str, ops: &mut Vec<Op>) {
                 ops.push(Op::StartRename(path.to_string()));
                 ui.close();
             }
-            if ui.button(format!("{}  Delete Folder", icon::TRASH)).on_hover_text("Its media moves up to the parent folder").clicked() {
-                ops.push(Op::Delete(path.to_string()));
+            if ui.button(format!("{}  Delete Folder", icon::TRASH)).on_hover_text("With everything in it").clicked() {
+                ops.push(Op::Delete(Target::Folder(path.to_string())));
                 ui.close();
             }
         }
@@ -460,6 +538,10 @@ fn folder_card(ui: &mut egui::Ui, path: &str, n: usize, card_w: f32, thumb_h: f3
 
 fn media_card(ui: &mut egui::Ui, ed: &Editor, m: &MediaItem, rate: halos_core::FrameRate, card_w: f32, thumb_h: f32, ops: &mut Vec<Op>) {
     let id = egui::Id::unique(("media_card", m.id));
+    // A drag source follows any button; only the left one drags.
+    if ui.ctx().is_being_dragged(id) && !ui.input(|i| i.pointer.primary_down()) {
+        ui.ctx().stop_dragging();
+    }
     let card = ui.dnd_drag_source(id, MediaDrag(m.id), |ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(card_w, thumb_h + 30.0), Sense::hover());
         let thumb = egui::Rect::from_min_size(rect.min, vec2(card_w, thumb_h));
@@ -497,7 +579,8 @@ fn media_card(ui: &mut egui::Ui, ed: &Editor, m: &MediaItem, rate: halos_core::F
 }
 
 /// A media card's right-click menu: swap its file for the compressed copy (or any file of
-/// the same kind). Clips, animation sounds and backgrounds using it keep every edit.
+/// the same kind; clips, animation sounds and backgrounds using it keep every edit), or
+/// delete it.
 fn media_menu(ui: &mut egui::Ui, ed: &Editor, m: &MediaItem, ops: &mut Vec<Op>) {
     // Only looked up while the menu is open.
     let copy = ed.compressor.settings.out_path(std::path::Path::new(&m.path));
@@ -512,6 +595,11 @@ fn media_menu(ui: &mut egui::Ui, ed: &Editor, m: &MediaItem, ops: &mut Vec<Op>) 
     }
     if ui.button(format!("{}  Replace file…", icon::ARROWS_LEFT_RIGHT)).on_hover_text("Pick another file of the same kind. Edits stay as they are").clicked() {
         ops.push(Op::PickReplacement(m.id));
+        ui.close();
+    }
+    ui.separator();
+    if ui.button(format!("{}  Delete", icon::TRASH)).clicked() {
+        ops.push(Op::Delete(Target::Media(m.id)));
         ui.close();
     }
 }
@@ -577,5 +665,144 @@ pub fn paint_thumb(p: &egui::Painter, rect: egui::Rect, m: &MediaItem) {
             let glyph = if m.kind == MediaKind::Image { icon::IMAGE } else { icon::FILM_STRIP };
             p.text(rect.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(16.0), Color32::from_white_alpha(170));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Modifiers, PointerButton, Pos2, Rect};
+
+    struct Bench {
+        ctx: egui::Context,
+        ed: Editor,
+    }
+
+    impl Bench {
+        fn new() -> Bench {
+            let mut p = halos_core::Project::new("T");
+            p.add_folder("", "Old").unwrap();
+            p.add_folder("", "Empty").unwrap();
+            for (name, folder) in [("used.mp4", ""), ("free.mp4", ""), ("inside.mp4", "Old")] {
+                p.media.push(MediaItem::new(name, "", MediaKind::Video, folder));
+            }
+            let clip = halos_core::Clip::new("c", halos_core::ClipSource::Media(p.media[0].id), 0, 30);
+            p.sequences[0].tracks[0].clips.push(clip);
+            let mut b = Bench { ctx: egui::Context::default(), ed: Editor::new(p) };
+            b.frame(vec![]);
+            b.frame(vec![]);
+            b
+        }
+
+        /// One frame; returns where each text is.
+        fn frame(&mut self, events: Vec<Event>) -> Vec<(String, Rect)> {
+            let screen = Rect::from_min_size(Pos2::ZERO, vec2(900.0, 600.0));
+            let mut out = self.ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |u| ui(u, &mut self.ed));
+            out.textures_delta.clear();
+            let mut texts = Vec::new();
+            fn walk(s: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+                match s {
+                    egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.visual_bounding_rect())),
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                    _ => {}
+                }
+            }
+            out.shapes.iter().for_each(|s| walk(&s.shape, &mut texts));
+            texts
+        }
+
+        /// The last text that ends like this (menus and the prompt are drawn last).
+        fn find(&mut self, text: &str) -> Pos2 {
+            let all = self.frame(vec![]);
+            all.iter().rev().find(|t| t.0.ends_with(text)).unwrap_or_else(|| panic!("no {text} in {all:?}")).1.center()
+        }
+
+        fn button(&mut self, pos: Pos2, button: PointerButton, pressed: bool) {
+            self.frame(vec![Event::PointerMoved(pos), Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE }]);
+        }
+
+        fn click(&mut self, pos: Pos2, button: PointerButton) {
+            self.frame(vec![Event::PointerMoved(pos)]);
+            self.button(pos, button, true);
+            self.button(pos, button, false);
+            self.frame(vec![]);
+            self.frame(vec![]);
+        }
+
+        /// Presses, moves 60 px and says whether something is being dragged, then lets go.
+        fn drags(&mut self, pos: Pos2, button: PointerButton) -> bool {
+            self.frame(vec![Event::PointerMoved(pos)]);
+            self.button(pos, button, true);
+            let mut any = egui::DragAndDrop::has_any_payload(&self.ctx);
+            for d in [20.0, 60.0] {
+                self.frame(vec![Event::PointerMoved(pos + vec2(d, 150.0))]);
+                any |= egui::DragAndDrop::has_any_payload(&self.ctx) || self.ctx.dragged_id().is_some();
+            }
+            self.button(pos + vec2(60.0, 150.0), button, false);
+            self.frame(vec![]);
+            any
+        }
+
+        fn names(&self) -> Vec<&str> {
+            self.ed.project.media.iter().map(|m| m.name.as_str()).collect()
+        }
+    }
+
+    #[test]
+    fn only_the_left_button_drags() {
+        let mut b = Bench::new();
+        for text in ["free.mp4", "  Old"] {
+            let at = b.find(text);
+            assert!(!b.drags(at, PointerButton::Secondary), "right on {text}");
+            assert!(!b.drags(at, PointerButton::Middle), "middle on {text}");
+            assert!(b.drags(at, PointerButton::Primary), "left on {text}");
+        }
+    }
+
+    #[test]
+    fn the_menu_deletes_media_and_asks_when_it_is_used() {
+        let mut b = Bench::new();
+        let at = b.find("free.mp4");
+        b.click(at, PointerButton::Secondary);
+        let at = b.find("  Delete");
+        b.click(at, PointerButton::Primary);
+        assert_eq!(b.names(), ["used.mp4", "inside.mp4"], "nothing uses it: gone at once");
+
+        let at = b.find("used.mp4");
+        b.click(at, PointerButton::Secondary);
+        let at = b.find("  Delete");
+        b.click(at, PointerButton::Primary);
+        assert!(b.ed.deleting.as_ref().unwrap().text.contains("1 clip"));
+        let at = b.find("Cancel");
+        b.click(at, PointerButton::Primary);
+        assert!(b.ed.deleting.is_none() && b.names().len() == 2);
+
+        let id = b.ed.project.media[0].id;
+        let ctx = b.ctx.clone();
+        apply(&ctx, &mut b.ed, Op::Delete(Target::Media(id)));
+        b.frame(vec![]);
+        let at = b.find("Delete");
+        b.click(at, PointerButton::Primary);
+        assert_eq!(b.names(), ["inside.mp4"]);
+        assert!(b.ed.seq().tracks[0].clips.is_empty());
+        b.ed.undo();
+        assert!(b.names().contains(&"used.mp4") && b.ed.seq().tracks[0].clips.len() == 1);
+    }
+
+    #[test]
+    fn a_folder_with_files_asks_and_takes_them_along() {
+        let mut b = Bench::new();
+        let ctx = b.ctx.clone();
+        apply(&ctx, &mut b.ed, Op::Delete(Target::Folder("Empty".into())));
+        assert!(b.ed.deleting.is_none() && b.ed.project.bins == ["Old"]);
+
+        b.ed.folder = "Old".into();
+        apply(&ctx, &mut b.ed, Op::Delete(Target::Folder("Old".into())));
+        assert!(b.ed.deleting.is_some() && b.names().len() == 3, "asks first");
+        b.frame(vec![]);
+        let at = b.find("Delete");
+        b.click(at, PointerButton::Primary);
+        assert_eq!(b.names(), ["used.mp4", "free.mp4"]);
+        assert!(b.ed.project.bins.is_empty() && b.ed.folder.is_empty());
     }
 }
