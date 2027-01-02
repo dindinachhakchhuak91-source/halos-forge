@@ -26,6 +26,8 @@ downloaded it from this page, choose **More info**, then **Run anyway**.
 
 - **Video:** multi-track timeline, keyframes and curves, masks, color, effects, transitions,
   titles, subtitles, and export to MP4, MOV, WebM, GIF and more.
+- **Lighting:** put a movable light on any clip. With a graphics card, an AI model finds the real
+  shapes in a picture or video so the light follows them.
 - **Sound:** a multitrack audio editor with voice cleaning, repair, effects and mixing.
 - **Animation:** frame-by-frame drawing with layers, brushes and onion skin.
 - **Characters:** draw a character from a few sides, and it turns, bends and moves like 3D.
