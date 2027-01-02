@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use halos_effects::light;
-use halos_normals::{Download, Progress, RUNTIME, fetch_all};
+use halos_encore::{Download, Progress, RUNTIME, fetch_all};
 
 macro_rules! part {
     ($file:literal, $size:literal, $sha:literal) => {

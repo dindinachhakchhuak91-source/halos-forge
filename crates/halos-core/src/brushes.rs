@@ -279,18 +279,18 @@ fn make_extras() -> Vec<CustomBrush> {
     let blade = |x: f32, y: f32| y.abs() < 1.0 && (x - 0.35 * y * y).abs() < 0.09 * (1.0 + y);
     let base = |name: &str, base: BrushKind| CustomBrush::from_base(name, base);
     vec![
-        CustomBrush { tip: drawn_tip(64, |x, y| inside((x * 0.8 + y * 0.6).abs() < 0.95 && (-x * 0.6 + y * 0.8).abs() < 0.16)), spacing: 0.03, min_size: 0.5, opacity: (1.0, 1.0), scatter: 0.0, grain: 0.0, build: false, ..base("Calligraphy", BrushKind::Ink) },
+        CustomBrush { tip: drawn_tip(128, |x, y| inside((x * 0.8 + y * 0.6).abs() < 0.95 && (-x * 0.6 + y * 0.8).abs() < 0.16)), spacing: 0.03, min_size: 0.5, opacity: (1.0, 1.0), scatter: 0.0, grain: 0.0, build: false, ..base("Calligraphy", BrushKind::Ink) },
         CustomBrush { tip: drawn_tip(96, |x, y| if x.hypot(y) < 0.9 && !dots(x, y, 90, 0.12, 5) { 0.85 } else { 0.0 }), spacing: 0.08, min_size: 0.8, opacity: (0.3, 0.9), grain: 0.6, spin: 1.0, build: false, ..base("Chalk", BrushKind::Charcoal) },
         CustomBrush { tip: drawn_tip(64, |x, y| inside(y.abs() < 0.9 && (0..7).any(|i| (x - (i as f32 / 6.0 * 1.7 - 0.85)).abs() < 0.03 + 0.05 * rnd(i, 9)))), spacing: 0.03, min_size: 0.7, opacity: (0.5, 1.0), grain: 0.2, follow: true, build: false, ..base("Hair", BrushKind::Bristle) },
         CustomBrush { tip: drawn_tip(96, |x, y| inside(dots(x, y, 60, 0.07, 21))), spacing: 0.25, min_size: 0.7, opacity: (0.6, 1.0), scatter: 0.4, grain: 0.0, spin: 1.0, build: false, ..base("Splatter", BrushKind::Ink) },
         CustomBrush { tip: drawn_tip(96, |x, y| { let d = x.hypot(y); let p = (0..9).map(|i| { let (a, r) = (i as f32 * 0.7, 0.42); (0.45 - (x - r * a.cos()).hypot(y - r * a.sin())).max(0.0) * 1.2 }).sum::<f32>(); (p + 0.5 * (0.6 - d).max(0.0)).min(0.55) }), spacing: 0.22, min_size: 0.6, opacity: (0.1, 0.45), scatter: 0.25, grain: 0.0, spin: 1.0, build: true, ..base("Clouds", BrushKind::Airbrush) },
-        CustomBrush { tip: drawn_tip(64, |x, y| inside(x.abs() < 0.95 && y.abs() < 0.42 * (1.0 - x * x) && (y.abs() > 0.03 || x > 0.7))), spacing: 0.75, min_size: 0.6, opacity: (1.0, 1.0), scatter: 0.6, grain: 0.0, spin: 1.0, build: false, ..base("Leaves", BrushKind::Ink) },
-        CustomBrush { tip: drawn_tip(96, |x, y| inside(blade(x, -y) || blade(-x * 1.2 - 0.35, -y * 1.2 - 0.2) || blade(x * 1.3 - 0.45, -y * 1.4 - 0.4))), spacing: 0.3, min_size: 0.6, opacity: (0.9, 1.0), scatter: 0.12, grain: 0.0, build: false, ..base("Grass", BrushKind::Ink) },
-        CustomBrush { tip: drawn_tip(64, |x, y| { let (d, a) = (x.hypot(y), y.atan2(x)); inside(d < 0.36 + 0.56 * (1.0 - (2.5 * (a + std::f32::consts::FRAC_PI_2)).sin().abs())) }), spacing: 1.3, min_size: 0.3, opacity: (1.0, 1.0), scatter: 0.7, grain: 0.0, spin: 1.0, build: false, ..base("Stars", BrushKind::Ink) },
+        CustomBrush { tip: drawn_tip(128, |x, y| inside(x.abs() < 0.95 && y.abs() < 0.42 * (1.0 - x * x) && (y.abs() > 0.03 || x > 0.7))), spacing: 0.75, min_size: 0.6, opacity: (1.0, 1.0), scatter: 0.6, grain: 0.0, spin: 1.0, build: false, ..base("Leaves", BrushKind::Ink) },
+        CustomBrush { tip: drawn_tip(128, |x, y| inside(blade(x, -y) || blade(-x * 1.2 - 0.35, -y * 1.2 - 0.2) || blade(x * 1.3 - 0.45, -y * 1.4 - 0.4))), spacing: 0.3, min_size: 0.6, opacity: (0.9, 1.0), scatter: 0.12, grain: 0.0, build: false, ..base("Grass", BrushKind::Ink) },
+        CustomBrush { tip: drawn_tip(128, |x, y| { let (d, a) = (x.hypot(y), y.atan2(x)); inside(d < 0.36 + 0.56 * (1.0 - (2.5 * (a + std::f32::consts::FRAC_PI_2)).sin().abs())) }), spacing: 1.3, min_size: 0.3, opacity: (1.0, 1.0), scatter: 0.7, grain: 0.0, spin: 1.0, build: false, ..base("Stars", BrushKind::Ink) },
         CustomBrush { tip: drawn_tip(64, |x, y| (1.0 - (x.abs().powf(0.5) + y.abs().powf(0.5))).max(0.0) * 3.0 + (0.18 - x.hypot(y)).max(0.0) * 6.0), spacing: 0.9, min_size: 0.2, opacity: (1.0, 1.0), scatter: 1.0, grain: 0.0, build: false, ..base("Sparkle", BrushKind::Ink) },
-        CustomBrush { tip: drawn_tip(96, |x, y| { let f = |v: f32| ((v + 1.0) * 2.5).fract() - 0.5; inside(f(x).hypot(f(y)) < 0.3) }), spacing: 1.0, min_size: 1.0, opacity: (1.0, 1.0), scatter: 0.0, grain: 0.0, build: false, ..base("Halftone", BrushKind::Ink) },
+        CustomBrush { tip: drawn_tip(128, |x, y| { let f = |v: f32| ((v + 1.0) * 2.5).fract() - 0.5; inside(f(x).hypot(f(y)) < 0.3) }), spacing: 1.0, min_size: 1.0, opacity: (1.0, 1.0), scatter: 0.0, grain: 0.0, build: false, ..base("Halftone", BrushKind::Ink) },
         CustomBrush { tip: drawn_tip(64, |x, y| inside(x.abs() < 0.92 && ((y + 1.0) * 2.5).fract() < 0.28)), spacing: 0.04, min_size: 1.0, opacity: (0.8, 1.0), scatter: 0.0, grain: 0.0, follow: true, build: false, ..base("Hatching", BrushKind::Ink) },
-        CustomBrush { tip: drawn_tip(48, |x, y| inside((x * 0.35).hypot(y * 1.0) < 0.3 && x.abs() < 0.9)), spacing: 1.7, min_size: 0.8, opacity: (1.0, 1.0), scatter: 0.0, grain: 0.0, follow: true, build: false, ..base("Stitches", BrushKind::Ink) },
+        CustomBrush { tip: drawn_tip(128, |x, y| inside((x * 0.35).hypot(y * 1.0) < 0.3 && x.abs() < 0.9)), spacing: 1.7, min_size: 0.8, opacity: (1.0, 1.0), scatter: 0.0, grain: 0.0, follow: true, build: false, ..base("Stitches", BrushKind::Ink) },
     ]
 }
 
@@ -315,6 +315,12 @@ pub struct BrushLibrary {
     /// the others do as they were made to.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub pressure: std::collections::BTreeMap<String, bool>,
+    /// How those answer to it, where it was set by hand (kept while it's switched off).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub press: std::collections::BTreeMap<String, crate::paint::Press>,
+    /// How sharp the edges of brushes are, percent, where it was changed (same keys).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub edges: std::collections::BTreeMap<String, u8>,
     /// Where it's saved (`None`: kept in memory only).
     #[serde(skip)]
     path: Option<PathBuf>,
@@ -444,15 +450,49 @@ impl BrushLibrary {
 
     /// Whether the brush kept under `key` answers to pen pressure.
     pub fn pressure(&self, key: &str) -> crate::paint::Pressure {
-        crate::paint::Pressure::from_switch(self.pressure.get(&name_key(key)).copied())
+        let key = name_key(key);
+        match (self.pressure.get(&key), self.press.get(&key)) {
+            (Some(true), Some(p)) => crate::paint::Pressure::Set(*p),
+            (on, _) => crate::paint::Pressure::from_switch(on.copied()),
+        }
     }
 
     /// Switches pen pressure on or off for the brush kept under `key` (`None`: back to how
-    /// the brush was made).
+    /// the brush was made, also how it answers).
     pub fn set_pressure(&mut self, key: &str, on: Option<bool>) {
+        let key = name_key(key);
         match on {
-            Some(on) => self.pressure.insert(name_key(key), on),
-            None => self.pressure.remove(&name_key(key)),
+            Some(on) => {
+                self.pressure.insert(key, on);
+            }
+            None => {
+                self.pressure.remove(&key);
+                self.press.remove(&key);
+            }
+        }
+    }
+
+    /// Sets how the brush kept under `key` answers to pen pressure, and switches it on.
+    pub fn set_press(&mut self, key: &str, p: crate::paint::Press) {
+        self.press.insert(name_key(key), p);
+        self.set_pressure(key, Some(true));
+    }
+
+    /// How that brush answers to pen pressure once it's on, whether it is now or not.
+    pub fn pressure_on(&self, key: &str) -> crate::paint::Pressure {
+        self.press.get(&name_key(key)).map_or(crate::paint::Pressure::On, |p| crate::paint::Pressure::Set(*p))
+    }
+
+    /// How sharp the edge of the brush kept under `key` is, if it was changed.
+    pub fn edge(&self, key: &str) -> Option<u8> {
+        self.edges.get(&name_key(key)).copied()
+    }
+
+    /// Changes how sharp its edge is, percent (`None`: as the brush was made).
+    pub fn set_edge(&mut self, key: &str, sharp: Option<u8>) {
+        match sharp {
+            Some(e) => self.edges.insert(name_key(key), e.min(100)),
+            None => self.edges.remove(&name_key(key)),
         };
     }
 
@@ -488,9 +528,15 @@ impl BrushLibrary {
                     self.set_favorite(&was.name, false);
                     self.set_favorite(&brush.name, true);
                 }
-                if let Some(on) = self.pressure.remove(&name_key(&was.name)) {
-                    self.set_pressure(&brush.name, Some(on));
+                let (from, to) = (name_key(&was.name), name_key(&brush.name));
+                if let Some(on) = self.pressure.remove(&from) {
+                    self.pressure.insert(to.clone(), on);
                 }
+                if let Some(p) = self.press.remove(&from) {
+                    self.press.insert(to.clone(), p);
+                }
+                // The brush's own hardness was just set: it counts again.
+                self.edges.remove(&from);
             }
             None if self.custom.len() >= MAX_CUSTOM => return Err(format!("at most {MAX_CUSTOM} brushes of your own")),
             None => self.custom.push(brush),
@@ -505,6 +551,7 @@ impl BrushLibrary {
         self.custom.retain(|b| name_key(&b.name) != key);
         self.set_favorite(name, false);
         self.set_pressure(name, None);
+        self.set_edge(name, None);
         self.custom.len() != before
     }
 

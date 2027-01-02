@@ -208,20 +208,20 @@ fn hear(ui: &mut egui::Ui, page: &mut Page, w: f32) {
 
 /// What hears the words: Windows, or a model that hears better once it is fetched.
 fn ears(ui: &mut egui::Ui, page: &mut Page) {
-    note_text(ui, &format!("Heard by {}", speech::best().map_or("Windows", |m| m.name)));
+    note_text(ui, &format!("Heard by {}", speech::best().map_or("Windows", |m| m.part().name())));
     for m in speech::MODELS {
-        let loading = page.engine.jobs.iter().any(|j| j.name == m.name);
+        let loading = page.engine.jobs.iter().any(|j| j.name == m.part().name());
         ui.horizontal(|ui| {
-            ui.label(RichText::new(m.name).size(12.5)).on_hover_text(m.about);
+            ui.label(RichText::new(m.part().name()).size(12.5)).on_hover_text(m.about);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if m.there() {
                     note_text(ui, "Ready");
                 } else if loading {
                     note_text(ui, "Getting it…");
-                } else if ui.button(RichText::new(format!("Get, {} MB", m.size / 1_000_000)).size(12.0)).on_hover_text("From huggingface.co. It then works without the internet").clicked() {
-                    page.start(m.name, false, move |w| {
+                } else if ui.button(RichText::new(format!("Get, {} MB", m.size / 1_000_000)).size(12.0)).on_hover_text("A part of Halos Encore (Whisper), from huggingface.co. It then works without the internet").clicked() {
+                    page.start(m.part().name(), false, move |w| {
                         m.download(w)?;
-                        Ok(Box::new(move |_| Ok(format!("{} is ready", m.name))))
+                        Ok(Box::new(move |_| Ok(format!("{} is ready", m.part().name()))))
                     });
                 }
             });

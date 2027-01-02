@@ -69,6 +69,39 @@ def rust_library() -> str:
     return re.sub(r"\n\s*\n\s*\n+", "\n\n", "".join(text.out)).strip()
 
 
+# Halos Encore: the AI models, and what is made from them inside the programs. The big files are
+# downloaded by the user; the graphs and the small pitch model are built in.
+MODELS = [
+    ("Advance Voice Changer: RVC (Retrieval-based Voice Conversion WebUI)", "https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI", "MIT", "Copyright (c) 2023 liujing04\nCopyright (c) 2023 源文雨\nCopyright (c) 2023 Ftps"),
+    ("Advance Voice Changer: VITS, which RVC is built on", "https://github.com/jaywalnut310/vits", "MIT", "Copyright (c) 2021 Jaehyeon Kim"),
+    ("Advance Voice Changer: HiFi-GAN, which VITS is built on", "https://github.com/jik876/hifi-gan", "MIT", "Copyright (c) 2020 Jungil Kong"),
+    ("Advance Voice Changer: ContentVec", "https://github.com/auspicious3000/contentvec", "MIT", "Copyright (c) 2019"),
+    ("Advance Voice Changer: SwiftF0", "https://github.com/lars76/swift-f0", "MIT", "Copyright (c) 2025-2026 Lars Nieradzik"),
+]
+VCTK = """The voices of the Advance Voice Changer are mixtures of speakers that RVC learned from the
+CSTR VCTK Corpus by Junichi Yamagishi, Christophe Veaux and Kirsten MacDonald, University of
+Edinburgh, The Centre for Speech Technology Research (https://doi.org/10.7488/ds/2645),
+licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Changed: learned by
+a model, and mixed."""
+MIT = """Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE."""
+
+
 def collect() -> str:
     packages = shipped()
     texts: dict[str, tuple[str, list[str]]] = {}
@@ -111,6 +144,10 @@ def collect() -> str:
             out.append("    " + p["repository"])
     for text, users in texts.values():
         out += ["", line, "Used by: " + ", ".join(users), line, "", text]
+    out += ["", line, "AI models (Halos Encore)", line, ""]
+    for name, where, kind, who in MODELS:
+        out += [f"{name}: {kind}", "    " + where, *("    " + w for w in who.splitlines())]
+    out += ["", VCTK, "", "The MIT License of the models above:", "", MIT]
     out += ["", line, "The Rust standard library", line, "", rust_library(), ""]
     return "\n".join(out)
 

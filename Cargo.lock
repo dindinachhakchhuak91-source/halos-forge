@@ -1710,16 +1710,18 @@ dependencies = [
 
 [[package]]
 name = "halos-agent"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "ab_glyph",
  "halos-audio",
  "halos-core",
  "halos-effects",
+ "halos-encore",
  "halos-export",
  "halos-media",
  "halos-normals",
  "halos-roto",
+ "halos-voice",
  "image",
  "serde",
  "serde_json",
@@ -1728,11 +1730,11 @@ dependencies = [
 
 [[package]]
 name = "halos-anim"
-version = "0.1.6"
+version = "0.1.7"
 
 [[package]]
 name = "halos-app"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "eframe",
  "egui",
@@ -1742,11 +1744,13 @@ dependencies = [
  "halos-audio",
  "halos-core",
  "halos-effects",
+ "halos-encore",
  "halos-export",
  "halos-media",
  "halos-normals",
  "halos-render",
  "halos-roto",
+ "halos-voice",
  "image",
  "pollster",
  "raw-window-handle",
@@ -1760,13 +1764,15 @@ dependencies = [
 
 [[package]]
 name = "halos-audio"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "clap-sys",
  "cpal",
  "ebur128",
  "halos-core",
+ "halos-encore",
  "halos-media",
+ "halos-voice",
  "libloading 0.8.9",
  "nnnoiseless",
  "realfft",
@@ -1777,7 +1783,7 @@ dependencies = [
 
 [[package]]
 name = "halos-core"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "halos-effects",
  "miniz_oxide 0.8.9",
@@ -1792,15 +1798,24 @@ dependencies = [
 
 [[package]]
 name = "halos-effects"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "rayon",
  "windows 0.62.2",
 ]
 
 [[package]]
+name = "halos-encore"
+version = "0.1.7"
+dependencies = [
+ "flate2",
+ "sha2",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "halos-export"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "halos-audio",
  "halos-core",
@@ -1811,7 +1826,7 @@ dependencies = [
 
 [[package]]
 name = "halos-media"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "image",
  "rayon",
@@ -1820,11 +1835,11 @@ dependencies = [
 
 [[package]]
 name = "halos-normals"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
- "flate2",
  "half",
  "halos-effects",
+ "halos-encore",
  "halos-media",
  "image",
  "ort",
@@ -1835,7 +1850,7 @@ dependencies = [
 
 [[package]]
 name = "halos-render"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "halos-effects",
  "pollster",
@@ -1844,13 +1859,24 @@ dependencies = [
 
 [[package]]
 name = "halos-roto"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "halos-core",
  "halos-effects",
+ "halos-encore",
  "halos-media",
- "halos-normals",
  "image",
+ "ort",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "halos-voice"
+version = "0.1.7"
+dependencies = [
+ "halos-effects",
+ "halos-encore",
  "ort",
  "serde",
  "serde_json",

@@ -21,9 +21,6 @@ const EDIT: &str = "edit_rotoscope";
 /// How many frames a correction reaches to each side, unless said otherwise.
 pub const REACH: Frame = 12;
 
-/// The program with the engine in it, where that isn't the one running (tests).
-pub static PROGRAM: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-
 pub fn list() -> Vec<ToolDef> {
     let clip = || s("Clip id, or its unique name");
     let pairs = |d: &str| json!({ "type": "array", "items": { "type": "array", "items": { "type": "number" } }, "description": d });
@@ -240,7 +237,7 @@ pub fn begin(h: &mut dyn Host, args: &Value) -> Result<(Slow, Arc<Watch>), Strin
     let (clip, mask, job) = plan(h, args)?;
     let mb = halos_roto::to_download().div_ceil(1_000_000);
     if mb > 0 && get(args, "download").and_then(Value::as_bool) != Some(true) {
-        return Err(format!("the Rotoscope needs its AI model first: a download of {mb} MB, once, from huggingface.co and nuget.org (EfficientTAM and Microsoft's ONNX Runtime). Ask the user, then call again with download:true"));
+        return Err(format!("the Rotoscope needs its part of Halos Encore (the AI models of Halos) first: a download of {mb} MB, once, from huggingface.co and nuget.org (EfficientTAM and Microsoft's ONNX Runtime). Ask the user, then call again with download:true"));
     }
     let watch = Arc::new(Watch { pictures: job.pictures(), ..Default::default() });
     let (w, sequence, id) = (watch.clone(), seq(h).id, clip.id);
@@ -253,7 +250,7 @@ pub fn begin(h: &mut dyn Host, args: &Value) -> Result<(Slow, Arc<Watch>), Strin
                 halos_roto::install(&|v| work.at(v * from))?;
                 w.loading.store(false, Ordering::Release);
             }
-            let program = PROGRAM.get().cloned().map_or_else(std::env::current_exe, Ok).map_err(|e| e.to_string())?;
+            let program = halos_encore::program()?;
             const ENOUGH: &str = "enough";
             let r = halos_roto::follow(&program, &job, &mut |o| {
                 if let (Some((f, o)), Ok(mut all)) = (o, w.found.lock()) {

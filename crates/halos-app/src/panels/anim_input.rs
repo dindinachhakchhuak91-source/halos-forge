@@ -91,8 +91,8 @@ pub(super) struct Live {
     vectors_changed: bool,
     /// The layer before the stroke.
     base: (Raster, Vec<VectorStroke>),
-    /// The eraser's brush, and where the tip of each copy of the pen was (x, y, radius).
-    eraser: Option<(BrushSpec, Vec<Option<[f32; 3]>>)>,
+    /// The eraser: where the tip of each copy of the pen was (x, y, radius).
+    eraser: Option<Vec<Option<[f32; 3]>>>,
     /// A Vector Pen line being drawn: its brush and points so far.
     pen: Option<(BrushSpec, Vec<Point>)>,
     /// The pen and its mirror images.
@@ -100,8 +100,10 @@ pub(super) struct Live {
     guides: Guides,
     /// Where paint may go on the layer (alpha lock, clipped to the layer below, selected).
     limit: Option<PaintLimit>,
-    /// Whether the brush answers to the pen's pressure.
+    /// Whether and how the brush answers to the pen's pressure.
     pressure: paint::Pressure,
+    even: paint::EvenPressure,
+    spec: BrushSpec,
     /// The pen's own points.
     raw: Vec<Point>,
     /// The clean shape it became, and where it was taken hold of.
@@ -124,7 +126,7 @@ impl Live {
             self.steer(p);
             return;
         }
-        let p = Point { pressure: self.pressure.force(p.pressure), ..p };
+        let p = Point { pressure: self.pressure.force(&self.spec, self.even.next(p.pressure)), ..p };
         self.raw.push(p);
         if let Some(q) = self.steady.next(p) {
             self.steer(q);
@@ -184,8 +186,8 @@ impl Live {
 
     /// The eraser cuts Vector Pen lines under its tip (and the tip's mirror images).
     fn cut(&mut self, q: Point) {
-        let Some((spec, last)) = &mut self.eraser else { return };
-        let r = paint::brush_radius(spec, q.pressure);
+        let (Some(last), Some(stroke)) = (&mut self.eraser, &self.stroke) else { return };
+        let r = stroke.radius(q.pressure);
         for (m, last) in self.copies.iter().zip(last.iter_mut()) {
             let (x, y) = place(m, q.x, q.y);
             let tip = [x, y, r];
@@ -205,7 +207,7 @@ impl Live {
         }
         let s = (self.make)(&self.base.0);
         paint::run_stroke(&mut self.raster, s, &pts);
-        if let Some((_, last)) = &mut self.eraser {
+        if let Some(last) = &mut self.eraser {
             last.fill(None);
         }
         for p in pts {
@@ -637,7 +639,7 @@ impl Paint {
         // Shift+click: straight on from where the last stroke ended.
         let line = self.last_end.filter(|e| mods.shift && tool != DrawTool::Clone && (e.0, e.1) == (t.frame, t.layer)).map(|e| e.2);
         let custom = draw.custom_brush(tool, &ed.brushes).cloned();
-        let pressure = draw.pressure(tool, &ed.brushes);
+        let (pressure, edge) = (draw.pressure(tool, &ed.brushes), draw.edge(tool, &ed.brushes));
         let textured = (tool == DrawTool::Eraser && draw.textured_eraser).then(|| if draw.custom.is_some() { draw.custom_brush(DrawTool::Brush, &ed.brushes).cloned() } else { None });
         let copies = if tool == DrawTool::Clone { Guides::default().copies(w, h) } else { guides.copies(w, h) };
         let clone = (tool == DrawTool::Clone).then(|| {
@@ -651,7 +653,7 @@ impl Paint {
                 if let Some(own) = &textured {
                     s = s.textured(own.as_ref());
                 }
-                s = s.with_pressure(pressure);
+                s = s.with_pressure(pressure).with_edge(edge);
                 match &clone {
                     Some((picture, by)) => s.cloning(picture.clone(), *by),
                     None => s.with_copies(copies.clone()),
@@ -666,6 +668,8 @@ impl Paint {
         }
         let mut live = Live {
             pressure,
+            even: Default::default(),
+            spec,
             steady: draw.steady(),
             assist: Assist::new(&guides, w, h),
             curve: PenCurve::default(),
@@ -675,7 +679,7 @@ impl Paint {
             vectors: t.vectors.clone(),
             vectors_changed: false,
             base: (t.base, t.vectors),
-            eraser: (cuts && t.limit.is_none()).then(|| (spec, vec![None; copies.len()])),
+            eraser: (cuts && t.limit.is_none()).then(|| vec![None; copies.len()]),
             pen: is_pen.then(|| (spec, Vec::new())),
             copies,
             guides,
@@ -690,7 +694,7 @@ impl Paint {
             layer: t.layer,
         };
         if let Some([x, y]) = line {
-            let pressure = if exact { force } else { pressure.force(force) };
+            let pressure = if exact { force } else { pressure.force(&spec, force) };
             live.draw_points(&[Point { x, y, pressure }, Point { x: at.x, y: at.y, pressure }]);
         }
         live.add(Point { x: at.x, y: at.y, pressure: force });
@@ -969,6 +973,7 @@ impl Paint {
                     .with_limit(t.limit.clone())
                     .with_pixels(draw.pixel_pen(d, DrawTool::Shape))
                     .with_pressure(draw.pressure(DrawTool::Shape, &ed.brushes))
+                    .with_edge(draw.edge(DrawTool::Shape, &ed.brushes))
                     .with_copies(d.guides.copies(w, h));
                 let mut out = t.base.clone();
                 pixel::figure(&mut s, &mut out, draw.figure, *from, *to, draw.figure_filled);

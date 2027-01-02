@@ -535,7 +535,7 @@ fn light_controls(ui: &mut egui::Ui, ed: &mut Editor, clip: &Clip, fx: &mut halo
                 job.work.stop();
             }
         });
-        ui.label(small(format!("Making the map… {:.0}%", done * 100.0)));
+        ui.label(small(halos_encore::waiting().unwrap_or_else(|| format!("Making the map… {:.0}%", done * 100.0))));
     } else {
         let whole = mapped && {
             let ctx = ui.ctx().clone();
@@ -554,7 +554,7 @@ fn light_controls(ui: &mut egui::Ui, ed: &mut Editor, clip: &Clip, fx: &mut halo
                 let busy = ed.light_job.is_some();
                 let name = if mb > 0 { format!("Get and Make Map, {mb} MB") } else if mapped { "Make Map Again".into() } else { "Make Map".into() };
                 let r = ui.add_enabled(!busy, egui::Button::new(name)).on_disabled_hover_text("Another map is being made");
-                let r = if mb > 0 { r.on_hover_text("Downloads the AI model once, from huggingface.co and nuget.org. It then works without the internet") } else { r };
+                let r = if mb > 0 { r.on_hover_text("Gets this part of Halos Encore once, from huggingface.co and nuget.org. It then works without the internet") } else { r };
                 if r.clicked() {
                     want = Some(pick);
                 }

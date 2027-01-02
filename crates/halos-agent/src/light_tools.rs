@@ -17,7 +17,7 @@ pub const NAME: &str = "make_light_map";
 pub fn list() -> Vec<ToolDef> {
     vec![tool(
         NAME,
-        "Makes an AI normal map of a clip's picture or video for Advance Lighting, so that the light follows the true shapes in it (faces, folds, rooms) and not only its outline. Adds the Advance Lighting effect if the clip has none (set the light itself with set_light, before or after), sets its quality, and adds the map to the project. `quality`: high (default; needs a graphics card with 2 GB of its own) or detailed (sharper and slower; 4 GB); describe topic lighting says what this computer can run. Only for clips of a picture or video: text, shapes and solids are lit well by standard. A picture takes some seconds; a video has every frame of the clip looked at, which takes minutes (high about half a second per frame, detailed some seconds), so trim the clip first. The same clip is made only once. The first time the AI model has to be downloaded: the reply then says how big it is; ask the user, and call again with download:true only if they agree. E.g. {\"clip\":\"Hero\",\"quality\":\"high\"}.",
+        "Makes an AI normal map of a clip's picture or video for Advance Lighting, so that the light follows the true shapes in it (faces, folds, rooms) and not only its outline. Adds the Advance Lighting effect if the clip has none (set the light itself with set_light, before or after), sets its quality, and adds the map to the project. `quality`: high (default; needs a graphics card with 2 GB of its own) or detailed (sharper and slower; 4 GB); describe topic lighting says what this computer can run. Only for clips of a picture or video: text, shapes and solids are lit well by standard. A picture takes some seconds; a video has every frame of the clip looked at, which takes minutes (high about half a second per frame, detailed some seconds), so trim the clip first. The same clip is made only once. The first time its AI model (a part of Halos Encore) has to be downloaded: the reply then says how big it is; ask the user, and call again with download:true only if they agree. E.g. {\"clip\":\"Hero\",\"quality\":\"high\"}.",
         json!({ "clip": s("Clip id, or its unique name"), "quality": json!({ "type": "string", "enum": ["high", "detailed"] }), "download": b("The user agreed to download the AI model") }),
         &["clip"],
     )]
@@ -55,11 +55,6 @@ pub fn has_map(h: &dyn Host, clip: &halos_core::Clip, text: &str, q: Quality) ->
     part.start >= map.start - slack && part.start + part.seconds <= map.start + long + slack
 }
 
-/// The program that makes maps: Halos itself, started once more.
-fn engine() -> Result<std::path::PathBuf, String> {
-    std::env::current_exe().map_err(|e| e.to_string())
-}
-
 pub fn begin(h: &mut dyn Host, args: &Value) -> Result<Answer, String> {
     let clip = clip_of(h, args, "clip")?;
     let q = match get(args, "quality").and_then(Value::as_str) {
@@ -70,7 +65,7 @@ pub fn begin(h: &mut dyn Host, args: &Value) -> Result<Answer, String> {
     match light::availability(q) {
         Availability::NeedsGpu(n) => return Err(format!("{n} Use quality standard here.")),
         Availability::NeedsModel(_) if get(args, "download").and_then(Value::as_bool) != Some(true) => {
-            return Err(format!("{} needs its AI model first: a download of {} MB, once, from huggingface.co and nuget.org (Metric3D v2 and Microsoft's ONNX Runtime). Ask the user, then call again with download:true", q.name(), halos_normals::to_download(q) / 1_000_000));
+            return Err(format!("{} needs its part of Halos Encore (the AI models of Halos) first: a download of {} MB, once, from huggingface.co and nuget.org (Metric3D v2 and Microsoft's ONNX Runtime). Ask the user, then call again with download:true", q.name(), halos_normals::to_download(q) / 1_000_000));
         }
         _ => {}
     }
@@ -80,7 +75,7 @@ pub fn begin(h: &mut dyn Host, args: &Value) -> Result<Answer, String> {
             // The download is the first half of the bar when there is one.
             let from = if halos_normals::to_download(q) > 0 { 0.5 } else { 0.0 };
             halos_normals::install(q, &|v| w.at(v * from))?;
-            let map = halos_normals::make(&engine()?, &job, &|v| w.at(from + v * (1.0 - from)))?;
+            let map = halos_normals::make(&halos_encore::program()?, &job, &|v| w.at(from + v * (1.0 - from)))?;
             Ok(Box::new(move |h: &mut dyn Host| attach(h, sequence, id, q, &job, &map)))
         }),
     }))

@@ -159,6 +159,11 @@ fn main() {
         halos_roto::answer(&args.next().unwrap_or_default());
         return;
     }
+    // Or to give recordings another voice, for the Advance Voice Changer.
+    if what.as_deref() == Some(halos_voice::CHANGE) {
+        halos_voice::answer(&args.next().unwrap_or_default());
+        return;
+    }
     if what.is_some_and(|a| a == halos_normals::MAKE) {
         if let Some(job) = args.next() {
             halos_normals::answer(&job);

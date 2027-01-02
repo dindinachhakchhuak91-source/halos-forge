@@ -77,7 +77,7 @@ fn serve(stream: TcpStream, token: &str, deliver: &dyn Fn(Request)) {
             Ok(v) if v.get("token").and_then(Value::as_str) == Some(token) => {
                 let (tx, rx) = channel();
                 let tool = v.get("tool").and_then(Value::as_str).unwrap_or_default().to_string();
-                let long = tool == "export_video" || tool == crate::light_tools::NAME || tool == crate::roto_tools::NAME || crate::sound_tools::is(&tool);
+                let long = tool == "export_video" || tool == crate::encore_tools::NAME || tool == crate::light_tools::NAME || tool == crate::roto_tools::NAME || crate::sound_tools::is(&tool);
                 deliver(Request { tool, args: v.get("args").cloned().unwrap_or(json!({})), reply: tx });
                 // Work that takes its time answers when it is done, however long that is.
                 match rx.recv_timeout(Duration::from_secs(if long { 6 * 3600 } else { 120 })) {

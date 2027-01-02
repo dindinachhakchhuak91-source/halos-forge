@@ -247,12 +247,12 @@ impl ConnectWindow {
     }
 }
 
-fn button(ui: &mut egui::Ui, text: &str, main: bool) -> bool {
+pub(crate) fn button(ui: &mut egui::Ui, text: &str, main: bool) -> bool {
     let (ink, fill) = if main { (Color32::WHITE, theme::ACCENT) } else { (theme::TEXT, theme::WIDGET_HOVER) };
     ui.add(egui::Button::new(RichText::new(text).color(ink)).fill(fill).min_size(vec2(112.0, 28.0))).clicked()
 }
 
-fn row(ui: &mut egui::Ui, name: &str, about: &str, on: bool, end: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn row(ui: &mut egui::Ui, name: &str, about: &str, on: bool, end: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new().fill(theme::WIDGET).corner_radius(6).inner_margin(egui::Margin::symmetric(12, 6)).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.set_height(34.0);

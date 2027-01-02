@@ -127,6 +127,8 @@ pub struct Page {
     pub side: Side,
     /// Which part of the Voice card shows its finer controls.
     pub voice_part: Option<usize>,
+    /// What the Advance Voice Changer is set to.
+    pub changer: super::audio_voice::Changer,
     pub more: bool,
     /// The effect being changed: where, and its place in the rack.
     pub effect: Option<(Rack, usize)>,
@@ -197,6 +199,7 @@ impl Default for Page {
             card: true,
             side: Side::Voice,
             voice_part: Some(0),
+            changer: Default::default(),
             more: false,
             effect: None,
             band: 3,
@@ -383,6 +386,12 @@ fn working(ui: &mut egui::Ui, page: &mut Page, work: Rect) {
         && page.doc.media().iter().any(|m| page.pcm(*m).is_err_and(|e| e.is_ok()))
     {
         jobs.push((if n == 1 { "Reading a sound".into() } else { format!("Reading {n} sounds") }, at, None));
+    }
+    // One AI model works at a time.
+    if let Some(w) = halos_encore::waiting()
+        && let Some(j) = jobs.iter_mut().find(|j| j.0 == "Change the voice" || j.0 == "Write down the words")
+    {
+        j.0 = w;
     }
     if jobs.is_empty() {
         return;

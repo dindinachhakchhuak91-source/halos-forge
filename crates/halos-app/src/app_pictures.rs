@@ -346,6 +346,24 @@ fn interview(c: &mut Camera) {
     });
 }
 
+/// The Advance Voice Changer in the Voice card, and the Halos Encore window.
+#[test]
+#[ignore = "writes pictures; needs HALOS_TEST_PNG, HALOS_SPEECH_DIR and a GPU"]
+fn encore_pictures() {
+    let mut c = Camera::new();
+    c.app.new_dialog.close();
+    c.app.workspace = Workspace::AudioEdit;
+    interview(&mut c);
+    c.app.ed.audio_page.voice_part = None;
+    c.shot("v0_recorded", None);
+    c.shot("v1_voices", Some(pos2(1480.0, 424.0)));
+    c.app.ed.audio_page.changer.voice = Some(7);
+    c.app.ed.audio_page.voice_part = Some(3);
+    c.shot("v2_picked", None);
+    c.app.encore_window = crate::encore::EncoreWindow::for_picture(Some(halos_encore::Part::Voice));
+    c.shot("v3_encore", None);
+}
+
 /// The Audio Edit page: every card, panel and window.
 #[test]
 #[ignore = "writes pictures; needs HALOS_TEST_PNG, HALOS_SPEECH_DIR and a GPU"]
@@ -434,7 +452,7 @@ fn audio_pictures() {
 fn roto_pictures() {
     use serde_json::json;
     let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k}"));
-    let _ = halos_agent::roto_tools::PROGRAM.set(var("HALOS_ROTO_PROGRAM").into());
+    let _ = halos_encore::PROGRAM.set(var("HALOS_ROTO_PROGRAM").into());
     let b: [f32; 4] = serde_json::from_str(&var("HALOS_ROTO_BOX")).unwrap();
     let mut c = Camera::new();
     c.app.new_dialog.close();

@@ -15,6 +15,8 @@ libloading = "0.8"
 vst3 = "0.3"
 halos-core = { path = "../halos-core" }
 halos-media = { path = "../halos-media" }
+halos-encore = { path = "../halos-encore" }
+halos-voice = { path = "../halos-voice" }
 cpal = { version = "0.15.3", optional = true }
 realfft = "3.5.1"
 ebur128 = "0.1.11"

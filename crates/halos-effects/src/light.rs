@@ -119,7 +119,7 @@ impl Quality {
         match a {
             Availability::Ready => String::new(),
             Availability::NeedsGpu(_) => format!("{} needs a {:.0} GB graphics card.", self.name(), self.needs_gb()),
-            Availability::NeedsModel(_) => format!("{} downloads its AI model first.", self.name()),
+            Availability::NeedsModel(_) => format!("{} downloads its part of Halos Encore first.", self.name()),
         }
     }
 }
@@ -143,7 +143,7 @@ pub fn availability_with(q: Quality, gpus: &[Gpu], model: bool) -> Availability 
         return Availability::NeedsGpu(format!("{} needs a graphics card with at least {need:.0} GB of its own memory (NVIDIA GTX 16 or RTX, Radeon RX 6000 or newer). {here}", q.name()));
     }
     if !model {
-        return Availability::NeedsModel(format!("{} needs its AI model, which is downloaded once.", q.name()));
+        return Availability::NeedsModel(format!("{} needs its part of Halos Encore, which is downloaded once.", q.name()));
     }
     Availability::Ready
 }

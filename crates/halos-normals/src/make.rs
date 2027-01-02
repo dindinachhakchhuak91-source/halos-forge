@@ -1,14 +1,14 @@
 //! The map of a picture, or of the part of a video a clip uses, made by a program of its own.
 
-use std::io::{BufRead, Read, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use halos_effects::light::{self, Quality};
+use halos_encore::{Progress, hear, hex, say, talk};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::install::{Progress, hex};
 use crate::run::Runner;
 
 /// The argument that makes Halos only make one map and end.
@@ -87,84 +87,14 @@ pub fn make(program: &Path, job: &Job, at: Progress) -> Result<PathBuf, String> 
     }
     at(0.0)?;
     let mut done = 0.0;
-    talk(program, MAKE, &serde_json::to_string(job).map_err(|e| e.to_string())?, MARK, "The graphics card may be out of memory: close other programs and try again", &mut |line| {
+    let part = if job.quality() == Quality::Detailed { halos_encore::Part::LightDetailed } else { halos_encore::Part::Light };
+    talk(part, program, MAKE, &serde_json::to_string(job).map_err(|e| e.to_string())?, MARK, "The graphics card may be out of memory: close other programs and try again", &mut |line| {
         if let Some(v) = line.and_then(|l| l.parse().ok()) {
             done = v;
         }
         at(done)
     })?;
-    if out.is_file() { Ok(out) } else { Err("The AI engine made no map".into()) }
-}
-
-/// Has `program` (Halos itself) do a job in a process of its own and hears its lines, those
-/// that start with `mark`, until it says "done" or "failed ...". `each` also gets to say stop
-/// a few times a second when there is no line. `why` is what may be wrong if it just ends.
-pub fn talk(program: &Path, flag: &str, job: &str, mark: &'static str, why: &str, each: &mut dyn FnMut(Option<&str>) -> Result<(), String>) -> Result<(), String> {
-    let mut c = Command::new(program);
-    c.arg(flag);
-    // A job can be longer than a command line may be.
-    let long = job.len() > 8000;
-    c.arg(if long { "-" } else { job }).stdin(if long { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // No console window. Not below normal priority: on a busy computer that took five times as long.
-        c.creation_flags(0x0800_0000);
-    }
-    let mut child = c.spawn().map_err(|e| format!("Can't start the AI engine: {e}"))?;
-    if let Some(mut to) = child.stdin.take() {
-        let job = job.to_string();
-        std::thread::spawn(move || to.write_all(job.as_bytes()));
-    }
-    let lines = child.stdout.take().ok_or("no answer")?;
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        for l in std::io::BufReader::new(lines).split(b'\n').map_while(Result::ok) {
-            if let Some(l) = String::from_utf8_lossy(&l).trim().strip_prefix(mark)
-                && tx.send(l.to_string()).is_err()
-            {
-                break;
-            }
-        }
-    });
-    let end = loop {
-        let line = match rx.recv_timeout(std::time::Duration::from_millis(150)) {
-            Ok(l) if l == "done" => break Ok(()),
-            Ok(l) => match l.strip_prefix("failed ") {
-                Some(e) => break Err(e.to_string()),
-                None => Some(l),
-            },
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
-            Err(_) => break Err(format!("The AI engine stopped. {why}")),
-        };
-        if let Err(e) = each(line.as_deref()) {
-            break Err(e);
-        }
-    };
-    if end.is_err() {
-        let _ = child.kill();
-    }
-    let _ = child.wait();
-    end
-}
-
-/// The job somebody started this program with through [`talk`].
-pub fn hear(job: &str) -> String {
-    if job != "-" {
-        return job.to_string();
-    }
-    let mut all = String::new();
-    let _ = std::io::stdin().read_to_string(&mut all);
-    all
-}
-
-/// Says a line to whoever started this program.
-pub fn say(mark: &str, what: &str) {
-    let mut o = std::io::stdout();
-    // Nobody listens any more: the editor was closed, or the work isn't wanted.
-    if writeln!(o, "{mark}{what}").and_then(|_| o.flush()).is_err() {
-        std::process::exit(1);
-    }
+    if out.is_file() { Ok(out) } else { Err("Halos Encore made no map".into()) }
 }
 
 fn tell(what: &str) {

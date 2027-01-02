@@ -9,13 +9,14 @@ doesn't hold the paths of this one:
     RUSTFLAGS="-C target-feature=+crt-static --remap-path-prefix=<home>\\.cargo=cargo"
     cargo build --release -p halos-app -p halos-agent --target-dir <another folder>
 """
-import ctypes, hashlib, io, re, shutil, struct, subprocess, sys, tempfile, zipfile
+import ctypes, hashlib, io, shutil, struct, subprocess, sys, tempfile, zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PIL import Image
 
 import licenses
+from version import current
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -57,11 +58,8 @@ def compile_setup(out: Path, icon: Path, logo: Path, *extra: str):
 
 
 def main():
-    # Raise the version for every build that is sent to somebody, in both files.
-    version = re.search(r'"DisplayVersion", "([\d.]+)"', (HERE / "Setup.cs").read_text(encoding="utf-8"))[1]
-    cargo = re.search(r'^version = "([\d.]+)"', (ROOT / "Cargo.toml").read_text(encoding="utf-8"), re.M)[1]
-    if version != cargo:
-        sys.exit(f"installer/Setup.cs says {version}, but Cargo.toml says {cargo}.")
+    # Raise the version for every build that is sent to somebody: python installer/version.py
+    version = current()
     halos = Path(sys.argv[1]).resolve()
     work = Path(sys.argv[2] if len(sys.argv) > 2 else tempfile.mkdtemp()).resolve()
     work.mkdir(parents=True, exist_ok=True)

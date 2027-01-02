@@ -1,4 +1,5 @@
-//! Following somebody or something through a clip, for the Rotoscope tool.
+//! The part of Halos Encore that follows somebody or something through a clip, for the
+//! Rotoscope tool.
 //!
 //! - [`install`]: downloads the small model (EfficientTAM, 77 MB) and the library that runs
 //!   it, when the user says so. It runs on the processor, so that every computer can.

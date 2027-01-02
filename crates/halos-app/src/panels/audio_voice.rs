@@ -5,9 +5,11 @@
 
 use egui::{Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, pos2, vec2};
 use egui_phosphor::regular as icon;
-use halos_audio::deeds::Deed;
+use halos_audio::deeds::{self, Deed};
 use halos_core::sound::Kind;
 use halos_core::sound_fx::{LEVELS, NOISES, QUALITIES, STYLES, Voice};
+
+use halos_voice::voices::VOICES;
 
 use super::anim_tasks::row;
 use super::audio::Page;
@@ -40,6 +42,11 @@ pub fn choose(ui: &mut egui::Ui, now: Option<usize>, names: &[(&str, &str)]) -> 
 
 /// One of many, by name, in a dropdown. True when another was picked.
 pub fn list(ui: &mut egui::Ui, id: &str, w: f32, now: Option<usize>, names: &[(&str, &str)]) -> Option<usize> {
+    pick(ui, id, w, now, names, false)
+}
+
+/// [`list`]; `told`: what each is stands beside its name, for names that don't say it.
+fn pick(ui: &mut egui::Ui, id: &str, w: f32, now: Option<usize>, names: &[(&str, &str)], told: bool) -> Option<usize> {
     let mut picked = None;
     egui::ComboBox::from_id_salt(id).selected_text(now.map_or("Custom", |i| names[i].0)).width(w).height(500.0).show_ui(ui, |ui| {
         // Close together, so the longest list shows whole.
@@ -47,8 +54,12 @@ pub fn list(ui: &mut egui::Ui, id: &str, w: f32, now: Option<usize>, names: &[(&
         ui.spacing_mut().interact_size.y = 23.0;
         ui.spacing_mut().button_padding.y = 2.0;
         for (i, (name, tip)) in names.iter().enumerate() {
-            let r = ui.selectable_label(now == Some(i), *name);
-            let r = if tip.is_empty() { r } else { r.on_hover_text(*tip) };
+            let r = if told {
+                ui.add(egui::Button::selectable(now == Some(i), *name).shortcut_text(*tip).min_size(vec2(210.0, 0.0)))
+            } else {
+                ui.selectable_label(now == Some(i), *name)
+            };
+            let r = if told || tip.is_empty() { r } else { r.on_hover_text(*tip) };
             if r.clicked() {
                 picked = Some(i);
             }
@@ -76,6 +87,63 @@ pub fn more(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
 /// A quiet button over the whole width (or part of it).
 pub fn wide(ui: &mut egui::Ui, w: f32, text: &str, tip: &str) -> bool {
     ui.add_sized([w, 26.0], egui::Button::new(RichText::new(text).size(12.5))).on_hover_text(tip).clicked()
+}
+
+const NEW_VOICE: &str = "New Voice";
+
+/// What the Advance Voice Changer is set to.
+#[derive(Clone, Default)]
+pub struct Changer {
+    /// The picked one of [`VOICES`], until it is made.
+    pub voice: Option<usize>,
+    pitch: f32,
+    same_pitch: bool,
+}
+
+/// Somebody else says it: one dropdown, and a button that does it.
+fn changer(ui: &mut egui::Ui, page: &mut Page) {
+    let busy = page.engine.jobs.iter().any(|j| j.name == "Change the voice");
+    let heard = page.one_to_work_on().and_then(|id| page.doc.sound(id)).and_then(deeds::voice_of);
+    // Made: the sound itself says who speaks now.
+    page.changer.voice = page.changer.voice.filter(|v| heard != Some(*v));
+    let sounds: Vec<_> = page.work_on().into_iter().filter(|id| page.doc.find(*id).is_some_and(|(t, k)| !page.doc.tracks[t].locked && !page.doc.tracks[t].sounds[k].locked)).collect();
+    let names: Vec<(&str, &str)> = [("As Recorded", "")].into_iter().chain(VOICES.iter().map(|v| (v.name, v.about))).collect();
+    let now = page.changer.voice.or(heard).map_or(0, |v| v + 1);
+    super::heading(ui, "Advance Voice Changer");
+    let mut set = page.changer.clone();
+    let picked = part(ui, &mut page.voice_part, 3, NEW_VOICE, Some(now), &names, |ui| {
+        slide(ui, "Pitch", &mut set.pitch, -12.0..=12.0, 0.0, " st");
+        ui.checkbox(&mut set.same_pitch, RichText::new("Keep the Melody").size(12.5)).on_hover_text("For singing: it stays in its key. Otherwise it moves to where the new voice speaks");
+    });
+    page.changer = set;
+    match picked {
+        Some(0) => {
+            page.changer.voice = None;
+            if heard.is_some() {
+                sounds.iter().for_each(|id| if let Some(s) = page.doc.sound_mut(*id) { deeds::as_recorded(s) });
+                page.step = "Voice as recorded".into();
+            }
+        }
+        Some(v) => page.changer.voice = Some(v - 1),
+        None => {}
+    }
+    let Some(voice) = page.changer.voice.or(heard) else { return };
+    let left = halos_voice::to_download().div_ceil(1_000_000);
+    let text = match (busy, left) {
+        (true, _) => "Changing the Voice…".into(),
+        (_, 0) => "Change the Voice".to_string(),
+        (_, mb) => format!("Get and Change the Voice, {mb} MB"),
+    };
+    let tip = if left > 0 { "Gets this part of Halos Encore once, from huggingface.co and nuget.org. It then works without the internet" } else { "Of the picked sounds, or all on this track. The recording is kept as a take" };
+    let size = vec2(ui.available_width(), 28.0);
+    if ui.add_enabled_ui(!busy, |ui| ui.add_sized(size, egui::Button::new(RichText::new(text).size(12.5)))).inner.on_hover_text(tip).clicked() {
+        if sounds.is_empty() {
+            page.said = "There is no sound to change, or it is locked".into();
+            return;
+        }
+        let c = &page.changer;
+        page.deed(Deed::ChangeVoice { sounds, voice, pitch: c.pitch, same_pitch: c.same_pitch });
+    }
 }
 
 /// The voice as it is now: words in color, the noise between them in gray.
@@ -145,7 +213,7 @@ fn part(ui: &mut egui::Ui, open: &mut Option<usize>, i: usize, name: &str, now: 
         let (r, _) = ui.allocate_exact_size(vec2(92.0, 28.0), Sense::hover());
         ui.painter().text(r.left_center(), Align2::LEFT_CENTER, name, FontId::proportional(13.0), theme::TEXT);
         let w = ui.available_width() - 32.0;
-        picked = list(ui, name, w, now, names);
+        picked = pick(ui, name, w, now, names, name == NEW_VOICE);
         let (r, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
         if out || resp.hovered() {
             ui.painter().rect_filled(r, CornerRadius::same(6), if out { theme::ACCENT_SOFT } else { theme::WIDGET_HOVER });
@@ -303,6 +371,8 @@ pub fn card(ui: &mut egui::Ui, page: &mut Page) {
     if like {
         page.asks.push(Ask::Like(id));
     }
+    ui.add_space(6.0);
+    changer(ui, page);
 }
 
 #[cfg(test)]

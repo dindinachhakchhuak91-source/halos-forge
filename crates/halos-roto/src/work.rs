@@ -72,16 +72,16 @@ impl Job {
 /// asked a few times a second whether to go on; an error from it stops the work.
 pub fn follow(program: &Path, job: &Job, each: &mut dyn FnMut(Option<(Frame, Outline)>) -> Result<(), String>) -> Result<(), String> {
     let text = serde_json::to_string(job).map_err(|e| e.to_string())?;
-    halos_normals::talk(program, FOLLOW, &text, MARK, "The computer may be out of memory: close other programs and try again", &mut |line| each(line.and_then(|l| serde_json::from_str(l).ok())))
+    halos_encore::talk(halos_encore::Part::Rotoscope, program, FOLLOW, &text, MARK, "The computer may be out of memory: close other programs and try again", &mut |line| each(line.and_then(|l| serde_json::from_str(l).ok())))
 }
 
 /// The other side of [`follow`].
 pub fn answer(job: &str) {
-    let job = halos_normals::hear(job);
-    let give = |f: Frame, o: &Outline| halos_normals::say(MARK, &serde_json::to_string(&(f, o)).unwrap_or_default());
+    let job = halos_encore::hear(job);
+    let give = |f: Frame, o: &Outline| halos_encore::say(MARK, &serde_json::to_string(&(f, o)).unwrap_or_default());
     match serde_json::from_str::<Job>(&job).map_err(|e| e.to_string()).and_then(|j| work(&j, &give)) {
-        Ok(()) => halos_normals::say(MARK, "done"),
-        Err(e) => halos_normals::say(MARK, &format!("failed {}", e.replace(['\n', '\r'], " "))),
+        Ok(()) => halos_encore::say(MARK, "done"),
+        Err(e) => halos_encore::say(MARK, &format!("failed {}", e.replace(['\n', '\r'], " "))),
     }
 }
 

@@ -89,6 +89,7 @@ pub fn list() -> Vec<ToolDef> {
         tool("sound_set", told(format!("Changes how sounds play. Volume in dB, pitch in semitones (speed stays), speed in percent (pitch stays, unless keep is Tape), fades in seconds. `shape` of the fades: {}. `keep` says what it is so stretching stays clean: Voice, Music, Drums, Tape. `sides`: {} (for recordings with one good side). E.g. {{\"sounds\":[\"Morning Light\"],\"volume_db\":-6,\"fade_in\":2,\"fade_out\":5}}.", names(SHAPES), names(SIDES))), json!({ "sound": sound, "sounds": sounds, "track": track, "name": s("New name"), "start": sec("Move its start to"), "trim_start": sec("Cut off everything before"), "trim_end": sec("Cut off everything after (or let it play on to)"), "volume_db": n("-60 to 36"), "pitch": n("Semitones, -24 to 24"), "speed": n("Percent, 5 to 2000"), "fade_in": n("Seconds"), "fade_out": n("Seconds"), "shape": s("How fades bend"), "keep": s("Voice, Music, Drums or Tape"), "sides": s("Which side of the file"), "reverse": b("Backwards"), "mute": b("Silent"), "repeat": b("Start again when its file ends (then trim_end longer)"), "lock": b("Can't be changed"), "file": s("Another file in its place") }), &[]),
         tool("sound_track", told(format!("Adds, changes, moves or removes tracks. `action`: set (default), add, remove, duplicate, move (`to`, 1 = top), group (a new group track at this place; put others in with into). `kind`: Voice, Music, Ambience, Effects; voice tracks have the easy voice controls (sound_voice). `sends`: percent to each shared effect, e.g. {{\"Reverb\":20}}. `quick`: the quick fixes and how much, percent or false: {}. E.g. {{\"track\":\"Music\",\"volume_db\":-8,\"quick\":{{\"Duck\":60}}}}, {{\"action\":\"add\",\"name\":\"Guest\",\"kind\":\"Voice\"}}.", FIXES.map(|f| format!("{} ({})", f.0, f.1.to_lowercase())).join(", "))), json!({ "action": s("set, add, remove, duplicate, move or group"), "track": track, "name": s("Name"), "kind": s("Voice, Music, Ambience or Effects"), "color": json!({ "type": "array", "items": { "type": "integer" }, "description": "[r,g,b]" }), "volume_db": n("Fader, -60 to 12"), "pan": n("-100 left to 100 right"), "mute": b("Silent"), "solo": b("Only this one plays"), "lock": b("Can't be changed"), "freeze": b("Work its effects out once, to save power"), "mono": b("Both sides the same"), "flip": b("Upside down (against cancelling)"), "delay_ms": n("Later, or earlier if negative, -500 to 500"), "sends": map_of("Shared effect: percent"), "quick": map_of("Quick fix: percent, true or false"), "into": s("Group it goes into, or \"\" for none"), "to": n("New place, 1 = top") }), &[]),
         tool("sound_voice", told(format!("The easy way to make a voice sound good: less noise, better quality, another sound. `fix:true` does all of it at once (strong noise removal, studio quality) and is the best start. Then change single things: `noise` (Off, Light, Strong, Voice Only, or 0-100), `remove` (which noises: {voices}), `quality` ({qualities}), or its parts clarity, warmth, closeness, evenness (0-100); `sounds_like` ({styles}) with `amount` 0-100, `pitch` and `body` in semitones. `after:false` plays it as recorded, to compare. `learn_noise`: true (finds a quiet part) or {{\"from\":1,\"to\":2}} where only noise is heard. `like`: a sound or media with another voice to come near to. `save_as` / `use` keep and use settings by name in every project. `everyone:true` does it on every voice track. E.g. {{\"track\":\"Host\",\"fix\":true}}, {{\"track\":\"Host\",\"sounds_like\":\"Narrator\"}}.")), json!({ "track": track, "everyone": b("Every voice track"), "fix": b("The one-button fix"), "reset": b("Back to as recorded"), "noise": json!({ "description": "Off, Light, Strong, Voice Only, or 0-100" }), "remove": list_of(json!({ "type": "string" }), "Which noises go; the others stay"), "quality": s("As Is, Clear, Studio or Radio"), "clarity": n("0-100"), "warmth": n("0-100"), "closeness": n("0-100"), "evenness": n("0-100"), "sounds_like": s("Another sound of the voice"), "amount": n("How much of it, 0-100"), "pitch": n("Semitones, -12 to 12"), "body": n("Size of the speaker in semitones, -12 to 12"), "after": b("Hear it with the changes"), "learn_noise": json!({ "description": "true, or {from,to}" }), "like": s("Sound or media to sound like"), "save_as": s("Keep these settings under a name"), "use": s("Use kept settings") }), &[]),
+        tool("sound_change_voice", told(format!("Advance Voice Changer: another person says it, speech to speech. Words, timing, loudness and emotion stay as they were acted (shouts, whispers, laughs, pauses); only who speaks changes. For recordings of one speaker each; take music and noise away first (sound_do split, sound_voice fix). `voice`: {people}. Every recording on a track counts as one person and moves to the pitch of the new voice; `pitch` goes up or down from there in semitones (-12 to 12). `keep_pitch:true` for singing: stays in its key and melody (then move whole octaves with pitch:12 or -12 if it is far from the voice). Without `sounds` or `track` it takes the only voice track. Every sound gets the voice as a new take (\"As Maya\") and plays it; the recording stays: sound_takes use, take 1 goes back. Another voice is always made from the recording. Give different tracks different voices to play several characters alone. The voices are mixtures and no real person. Takes about 10 seconds per minute of speech with a graphics card of 2 GB, and about as long as the speech without one. The first time its AI model (a part of Halos Encore) has to be downloaded: the reply says how big it is; ask the user, and call again with download:true only if they agree. E.g. {{\"track\":\"Host\",\"voice\":\"Maya\"}}, {{\"sounds\":[\"Line 3\"],\"voice\":\"Atlas\",\"pitch\":-2}}.", people = halos_voice::voices::VOICES.iter().map(|v| format!("{} ({})", v.name, v.about.to_lowercase())).collect::<Vec<_>>().join(", "))), json!({ "sound": sound, "sounds": sounds, "track": track, "voice": s("Who says it"), "pitch": n("Semitones, -12 to 12, default 0"), "keep_pitch": b("Keep the melody and key, for singing"), "download": b("The user agreed to download the AI model") }), &["voice"]),
         tool("sound_effect", "Effects on a track, on a shared effect (\"bus:Reverb\") or on the whole mix (\"master\"). `action`: add (default; `effect` is a name from sound_library what:effects), set (change one that is there), remove, move (`to`, 1 = first). `params` by control name, e.g. {\"Threshold\":-24,\"Ratio\":3}; or a `preset`. `like`: the recording that Match Tone, Match Room and Real Room follow. Plug-ins (VST3, CLAP) are added by their own name. E.g. {\"on\":\"Host\",\"effect\":\"Compressor\",\"preset\":\"Podcast\"}, {\"on\":\"master\",\"action\":\"set\",\"effect\":\"Limiter\",\"params\":{\"Ceiling\":-1}}.", json!({ "on": s("Track name, \"bus:NAME\" or \"master\""), "action": s("add, set, remove or move"), "effect": s("Its name (or its number on the list, 1 = first)"), "params": map_of("Control: value"), "preset": s("Ready-made settings"), "enabled": b("On or off"), "like": s("Sound, media or file it follows"), "to": n("New place, 1 = first") }), &["on", "effect"]),
         tool("sound_line", "Changes something over time (automation): a line of points over a track, straight between them. `what`: volume (dB on top of the fader), pan (-100..100), mute (1 = silent), clarity (percent of the voice's), \"send:Reverb\" (percent), or \"Compressor:Threshold\" (a control of an effect on the track). `points` [[seconds, value], ...] take the place of the points between the first and the last; `clear:true` takes the line away. E.g. {\"track\":\"Music\",\"what\":\"volume\",\"points\":[[10,0],[11,-12],[20,-12],[21,0]]}.", json!({ "track": track, "what": s("What changes"), "points": list_of(json!({ "type": "array", "items": { "type": "number" } }), "[[seconds, value], ...]"), "clear": b("Take the line away") }), &["track", "what"]),
         tool("sound_mix", told(format!("Settings of the whole edit. `target`: what it is made for: {targets}. `tempo` in beats per minute, `key` like \"A Minor\" (scales: {}), `crossfade` (sounds that overlap blend), `mix` A, B or C (keep up to three mixes and compare), `master_db`. `bus`: a shared effect to change or add: {{\"name\":\"Echo\",\"volume_db\":-9,\"mute\":false}}, {{\"add\":\"Reverb\",\"name\":\"Big Hall\"}}, {{\"name\":\"Echo\",\"remove\":true}}. E.g. {{\"target\":\"Podcast\",\"tempo\":120}}.", names(SCALES.map(|x| x.0)))), json!({ "target": s("What it is made for"), "tempo": n("20-300"), "key": s("e.g. \"C# Major\""), "crossfade": b("Overlaps blend"), "mix": s("A, B or C"), "master_db": n("-60 to 12"), "bus": map_of("A shared effect") }), &[]),
@@ -568,6 +569,7 @@ pub fn begin(h: &mut dyn Host, name: &str, args: &Value) -> Result<Answer, Strin
         "sound_set" => return set(h, args),
         "sound_track" => track(h, args)?,
         "sound_voice" => return voice(h, args),
+        "sound_change_voice" => return change_voice(h, args),
         "sound_effect" => effect(h, args)?,
         "sound_line" => line(h, args)?,
         "sound_mix" => mix(h, args)?,
@@ -962,6 +964,29 @@ fn track(h: &mut dyn Host, args: &Value) -> Result<Value, String> {
         return Ok(json!({ "removed": true, "tracks": doc(h).tracks.iter().map(|t| &t.name).collect::<Vec<_>>() }));
     }
     Ok(track_json(h, at))
+}
+
+fn change_voice(h: &mut dyn Host, args: &Value) -> Result<Answer, String> {
+    use halos_voice::voices::VOICES;
+    let d = doc(h);
+    let named = ["sound", "sounds", "track"].iter().any(|k| get(args, k).is_some());
+    let sounds = if named {
+        open_sounds(d, args)?
+    } else {
+        let all: Vec<&SoundTrack> = d.tracks.iter().filter(|t| t.kind == Kind::Voice && !t.group && !t.sounds.is_empty()).collect();
+        let [only] = all[..] else {
+            return Err(format!("say which `track` or `sounds`: {}", if all.is_empty() { "there is no voice track".into() } else { all.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", ") }));
+        };
+        open_sounds(d, &json!({ "track": only.name }))?
+    };
+    let voice = one_of("voice", need_str(args, "voice")?, VOICES.iter().map(|v| v.name))?;
+    let pitch = num(args, "pitch", -12.0, 12.0)?.unwrap_or(0.0) as f32;
+    let same_pitch = on(args, "keep_pitch")? == Some(true);
+    let left = halos_voice::to_download();
+    if left > 0 && on(args, "download")? != Some(true) {
+        return Err(format!("the Advance Voice Changer needs its part of Halos Encore (the AI models of Halos) first: a download of {} MB, once, from huggingface.co and nuget.org (RVC, ContentVec and Microsoft's ONNX Runtime). Ask the user, then call again with download:true", left.div_ceil(1_000_000)));
+    }
+    deed(h, Deed::ChangeVoice { sounds, voice, pitch, same_pitch })
 }
 
 fn voice(h: &mut dyn Host, args: &Value) -> Result<Answer, String> {
@@ -1415,7 +1440,7 @@ fn words(h: &mut dyn Host, args: &Value) -> Result<Answer, String> {
                 let f = Deed::Hear { sounds, model, language }.work(&now, &files, w)?;
                 Ok(Box::new(move |h| {
                     let mut v = apply(h, "Write down the words", f)?;
-                    v["heard_by"] = json!(model.map_or("Windows (English only as good as a good microphone; the user can download Whisper in the Text panel for better words)", |m| m.name));
+                    v["heard_by"] = json!(model.map_or("Windows (English only as good as a good microphone; the encore tool can get a model that hears much better: speech_to_text or speech_to_text_best, if the user agrees)", |m| m.name));
                     v["read"] = read(doc(h), &json!({}))?;
                     Ok(v)
                 }))
@@ -2178,6 +2203,77 @@ mod tests {
         ok(&mut h, "sound_undo", json!({ "to": steps }));
         assert_eq!(doc(&h).tracks[0].sounds.len(), 4);
         assert!(h.dirty());
+    }
+
+    #[test]
+    fn an_agent_gives_a_recording_another_voice() {
+        let mut h = Session::default();
+        assert!(err(&mut h, "sound_change_voice", json!({ "voice": "Maya" })).contains("no voice track"));
+        ok(&mut h, "sound_add", json!({ "files": [beeps("Actor", 4.0)] }));
+        ok(&mut h, "sound_track", json!({ "track": 1, "name": "Actor", "kind": "Voice" }));
+        let e = err(&mut h, "sound_change_voice", json!({ "voice": "Nobody" }));
+        assert!(e.contains("Maya") && e.contains("Atlas"), "{e}");
+        assert!(err(&mut h, "sound_change_voice", json!({ "voice": "maya", "pitch": 40 })).contains("12"));
+        if !halos_voice::installed() {
+            // Nothing is downloaded before the user said yes.
+            let e = err(&mut h, "sound_change_voice", json!({ "voice": "maya" }));
+            assert!(e.contains("MB") && e.contains("download:true"), "{e}");
+        }
+        ok(&mut h, "sound_track", json!({ "track": "Actor", "lock": true }));
+        assert!(err(&mut h, "sound_change_voice", json!({ "voice": "maya" })).contains("locked"));
+        assert!(h.project.sound.tracks[0].sounds[0].takes.is_empty());
+    }
+
+    fn heard(file: &str) -> Vec<String> {
+        let mut h = Session::default();
+        ok(&mut h, "sound_add", json!({ "files": [file] }));
+        let id = h.project.sound.tracks[0].sounds[0].id.0.to_string();
+        ok(&mut h, "sound_text", json!({ "action": "hear", "sounds": [id] }));
+        h.project.sound.words[0].words.iter().map(|w| w.text.to_lowercase().trim_matches(|c: char| !c.is_alphanumeric()).to_string()).filter(|w| !w.is_empty()).collect()
+    }
+
+    /// With the real model: `HALOS_VOICE`, `HALOS_LIGHTING` (its folders), `HALOS_TEST_SPEECH`
+    /// (a recording of somebody) and `HALOS_TEST_PROGRAM` (halos-mcp.exe).
+    #[test]
+    #[ignore]
+    fn an_agent_gives_a_recording_another_voice_with_the_real_model() {
+        let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} is not set"));
+        let _ = halos_encore::PROGRAM.set(var("HALOS_TEST_PROGRAM").into());
+        dir();
+        let mut h = Session::default();
+        ok(&mut h, "sound_add", json!({ "files": [var("HALOS_TEST_SPEECH")] }));
+        ok(&mut h, "sound_track", json!({ "track": 1, "name": "Actor", "kind": "Voice" }));
+        let was = ok(&mut h, "sound_measure", json!({ "problems": false }));
+        for who in ["Atlas", "Maya"] {
+            let t = std::time::Instant::now();
+            let v = ok(&mut h, "sound_change_voice", json!({ "voice": who }));
+            println!("{v} in {:.1} s", t.elapsed().as_secs_f32());
+            assert_eq!(halos_encore::active(), None, "the model is closed again");
+            let now = ok(&mut h, "sound_measure", json!({ "problems": false }));
+            println!("{} LUFS, was {}", now["loudness_lufs"], was["loudness_lufs"]);
+            near(&now["loudness_lufs"], was["loudness_lufs"].as_f64().unwrap(), 3.0);
+            // It is understood about as well as the recording.
+            let t = h.project.sound.tracks[0].sounds[0].takes.last().unwrap().media;
+            let (old, new) = (heard(&var("HALOS_TEST_SPEECH")), heard(&h.project.media(t).unwrap().path.clone()));
+            let same = old.iter().filter(|w| new.contains(w)).count() as f64 / old.len().max(1) as f64;
+            println!("{:.0}% of the {} words are heard again\n{}\n{}", same * 100.0, old.len(), old.join(" "), new.join(" "));
+        }
+        let s = h.project.sound.tracks[0].sounds[0].clone();
+        assert_eq!(s.takes.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Take 1", "As Atlas", "As Maya"]);
+        // Told to stop in the middle, it stops, and the model is closed with it.
+        let Answer::Later(job) = begin(&mut h, "sound_change_voice", &json!({ "voice": "Leo" })).unwrap() else { panic!("not at once") };
+        let w = Work::default();
+        let (stop, t) = (w.clone(), std::time::Instant::now());
+        std::thread::spawn(move || {
+            while stop.progress.get() < 0.1 && t.elapsed().as_secs() < 30 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            stop.stop();
+        });
+        assert_eq!((job.run)(&w).err().as_deref(), Some("Stopped"));
+        assert_eq!((halos_encore::active(), h.project.sound.tracks[0].sounds[0].takes.len()), (None, 3));
+        ok(&mut h, "sound_takes", json!({ "action": "use", "sound": s.name, "take": 1 }));
+        ok(&mut h, "sound_undo", json!({}));
     }
 
     #[test]

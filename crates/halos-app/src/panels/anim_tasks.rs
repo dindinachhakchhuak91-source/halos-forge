@@ -765,12 +765,13 @@ pub(super) fn number(ui: &mut egui::Ui, label: &str, v: &mut f32, range: std::op
     ui.add(egui::DragValue::new(v).range(range).speed(0.5).fixed_decimals(0).suffix(unit)).on_hover_text(tip).changed()
 }
 
-/// The options of the tool in use, or the job that's open, above the Tray.
-pub fn options(ui: &mut egui::Ui, ed: &mut Editor, paint: &mut Paint, canvas: Rect, tray: f32) {
+/// The options of the tool in use, or the job that's open, above the Tray. Returns where
+/// they are, if there are any.
+pub fn options(ui: &mut egui::Ui, ed: &mut Editor, paint: &mut Paint, canvas: Rect, tray: f32) -> Option<Rect> {
     let tool = ed.project.view.draw.tool;
     let show = paint.task.is_some() || matches!(tool, DrawTool::Lasso | DrawTool::Select | DrawTool::Fill | DrawTool::Liquify | DrawTool::Clone | DrawTool::Heal | DrawTool::Touch | DrawTool::Pen) || image::has_options(ed) || photo::masked(ed).is_some();
     if !show || ed.playing {
-        return;
+        return None;
     }
     let pos = pos2(canvas.center().x, canvas.bottom() - 12.0 - (TRAY_H + 8.0) * tray);
     // One area per kind, so a wide panel doesn't pass its size on to a narrow one.
@@ -784,7 +785,7 @@ pub fn options(ui: &mut egui::Ui, ed: &mut Editor, paint: &mut Paint, canvas: Re
         None => image::options_name(ed),
     };
     let mask = photo::masked(ed).filter(|_| paint.task.is_none());
-    egui::Area::new(egui::Id::unique(("anim_options", kind, mask.is_some()))).order(egui::Order::Middle).pivot(Align2::CENTER_BOTTOM).fixed_pos(pos).constrain_to(canvas).show(ui.ctx(), |ui| {
+    let shown = egui::Area::new(egui::Id::unique(("anim_options", kind, mask.is_some()))).order(egui::Order::Middle).pivot(Align2::CENTER_BOTTOM).fixed_pos(pos).constrain_to(canvas).show(ui.ctx(), |ui| {
         bar_frame().show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(3.0, 5.0);
             match &paint.task {
@@ -832,6 +833,7 @@ pub fn options(ui: &mut egui::Ui, ed: &mut Editor, paint: &mut Paint, canvas: Re
             }
         });
     });
+    Some(shown.response.rect)
 }
 
 fn lasso_options(ui: &mut egui::Ui, ed: &mut Editor, paint: &mut Paint) {

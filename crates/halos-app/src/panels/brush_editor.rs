@@ -137,7 +137,7 @@ fn contents(ui: &mut egui::Ui, d: &mut Draft, outcome: &mut Option<Outcome>) {
     let (r, _) = ui.allocate_exact_size(vec2(WIDTH, 64.0), Sense::hover());
     let p = ui.painter_at(r);
     p.rect_filled(r, CornerRadius::same(8), theme::BG_DEEP);
-    sample(ui, &p, r.shrink2(vec2(12.0, 6.0)), Look::Own(&d.brush), Pressure::Own, Some("brush_editor"));
+    sample(ui, &p, r.shrink2(vec2(12.0, 6.0)), Look::Own(&d.brush), (Pressure::Own, None), Some("brush_editor"));
     ui.add_space(10.0);
 
     let (mut new_base, mut picked) = (None, None);

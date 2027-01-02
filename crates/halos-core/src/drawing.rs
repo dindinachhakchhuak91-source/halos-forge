@@ -1684,6 +1684,29 @@ impl DrawState {
         self.pressure(tool, library).felt(self.brush, op, self.custom_brush(tool, library))
     }
 
+    /// Where `tool`'s three pressure sliders stand.
+    pub fn press(&self, tool: DrawTool, library: &crate::BrushLibrary) -> crate::paint::Press {
+        let tool = if self.brush_spec(tool).is_some() { tool } else { DrawTool::Brush };
+        let op = self.brush_spec(tool).expect("a painting tool").op;
+        self.pressure(tool, library).press(self.brush, op, self.custom_brush(tool, library))
+    }
+
+    /// How sharp `tool`'s edge was set to, percent (`None`: as it was made).
+    pub fn edge(&self, tool: DrawTool, library: &crate::BrushLibrary) -> Option<u8> {
+        library.edge(&self.pressure_key(tool))
+    }
+
+    /// How sharp `tool`'s edge was made, percent; `None` when it has no edge to change.
+    pub fn edge_made(&self, tool: DrawTool, library: &crate::BrushLibrary) -> Option<u8> {
+        if tool == DrawTool::Heal {
+            return None;
+        }
+        if tool == DrawTool::Eraser && self.textured_eraser && !self.brush.is_vector() {
+            return crate::paint::edge_made(self.brush, crate::paint::PaintOp::Paint, self.custom_brush(DrawTool::Brush, library));
+        }
+        crate::paint::edge_made(self.brush, self.brush_spec(tool)?.op, self.custom_brush(tool, library))
+    }
+
     /// Picks the built-in brush `b`.
     pub fn use_brush(&mut self, b: BrushKind) {
         self.brush = b;

@@ -5,7 +5,7 @@ scanning the project: what it is, how it's built, how to work on it, what exists
 done most recently and why, what is unfinished, and what the owner expects.
 
 - Project folder: this repository (developed on Windows 11)
-- Last updated: **2026-12-14**
+- Last updated: **2027-01-02**
 - Read next: `AGENTS.md` (rules), `AI.md` (the AI tool layer), `PLAN.md` (original 12-phase roadmap)
 
 ---
@@ -17,8 +17,9 @@ done most recently and why, what is unfinished, and what the owner expects.
   README's download button links to that name. The owner wants to be **asked before any commit**.
 - **GitHub builds the installer** (`.github/workflows/build.yml`): on every push to `master` it runs
   the tests, builds `setup.exe`, and installs and uninstalls it (`installer/check.ps1`). To release,
-  raise the version in `Cargo.toml` and `installer/Setup.cs` (the build stops if they differ) and
-  push a tag with that number (`v0.1.6`): it prepares a **draft** release, which the owner
+  raise the version with `python installer/version.py` (it also changes the number on the README's
+  download button; the build stops if a place was forgotten), commit, and push a tag with that
+  number (`v0.1.7`): it prepares a **draft** release, which the owner
   publishes. `setup.exe` is not code-signed yet, but works when it is. The plan is SignPath Foundation (free, but asks for a project with some reputation).
 - **All tests pass**: `cargo test --workspace` (see §2 for counts).
 
@@ -165,7 +166,7 @@ From `AGENTS.md`: a feature isn't finished until an AI can use it.
 4. If it changes what an AI should know up front, update `INSTRUCTIONS` in `tools.rs` and
    the table in `AI.md`.
 
-There are **144 tools** today (list in `AI.md`).
+There are **146 tools** today (list in `AI.md`).
 
 ---
 
@@ -195,6 +196,10 @@ crates/
   halos-effects/  Effect & transition catalog + CPU reference implementations
   halos-audio/    Video edit: what is heard when (plan), block decode cache, mixer, cpal output (feature "output").
                   Audio Edit: the whole sound engine (see §6, Audio Edit)
+  halos-encore/   Halos Encore: what all AI models share (whose turn it is, a process each, downloads)
+  halos-normals/  Advance Lighting's AI maps (part of Encore)
+  halos-roto/     The Rotoscope's engine (part of Encore)
+  halos-voice/    The Advance Voice Changer's engine (part of Encore)
   halos-export/   Export formats/settings/presets, FFmpeg command per format, audio-only export
   halos-agent/    AI tool layer (tools.rs), Session (headless), bridge, halos-mcp binary
   halos-app/      The egui app, binary "halos"
@@ -476,6 +481,18 @@ two media items are still in the pool, unused.
   under `DrawState::pressure_key`; a button in the Tray's options). On: a brush that hardly
   reacts gets down to 20% size (`Feel::reacts`, `PRESSED_SIZE`). Off: every point counts as
   full pressure. Not set: as the brush was made. The brush list's samples follow it.
+- **Pressure settings** (`paint::Press`, kept per brush in `BrushLibrary::press`): turning
+  pressure on opens three sliders over the button (`animation::press_panel`): Sensitivity (the
+  curve, `Press::curve`), Size and Opacity (how much thinner and paler a light touch is). The
+  button beside it has three lines whose knobs stand where the sliders do. The panel stays open
+  while drawing, to try it out. Pixel art keeps its own (`PixelPen::press`). A Vector Pen line
+  keeps only its points, so `Pressure::force` puts its thinnest into their pressure. The pen's
+  own pressure is evened out first (`paint::EvenPressure`).
+- **Edges**: a round dab fades over at least one pixel, across its true outline, so a sharp
+  brush is sharp at any size (ink, hard pen, marker, eraser); under a pixel wide a line gets
+  paler. The third slider on the left is Edge (`BrushLibrary::edges`, `Stroke::with_edge`;
+  only for brushes with a plain round edge, `paint::edge_made`). Tip pictures are shrunk in
+  halves for small brushes (`paint::shrunk`).
 - **Audio Edit** is a complete audio editor with its own project part (`Project::sound`, a
   `SoundEdit`; times in seconds), its own undo steps and its own player. Every control works
   and every one has an AI tool. Shortcuts there stop at `audio::run`, so they never touch the
@@ -697,6 +714,44 @@ them and follows them through the clip. It stays adjustable by hand in every fra
   `roto_tools::begin`, the same as the AI tool.
 - Limits: softness is per circle, not hair by hair; about half a second to a second per frame (0.64 s measured on an i5-12450H).
 - By hand: `cargo run -p halos-roto --example try <job json> <folder>` draws what it finds.
+
+### 6.19 Halos Encore and the Advance Voice Changer (2027-01-02)
+
+**Halos Encore** is the name of all AI models in Halos together (the **Encore** button in the top
+menu). Each stays a model of its own (`halos_encore::Part`): voice changer, rotoscope, lighting
+high and detailed, speech to text (English, 99 languages). The rules are in `halos-encore`:
+
+- **One awake, one at a time**, also over several Halos windows and `halos-mcp`: `turn()` holds a
+  locked file in `%LOCALAPPDATA%\Halos\Encore`; Windows lets go of it even after a crash.
+  Another model waits for its turn and says so (`waiting()`). `active()`: which one works.
+- **Each is a process of its own** (`talk`, or FFmpeg for speech to text) in a Windows job
+  (`Held`): it ends with its work, when it is stopped, and when Halos ends. Then all its memory,
+  also the card's, is free.
+- **A new model**: add a `Part`, go through `talk` (or `turn` + `Held`), and add it to
+  `halos-agent/src/encore_tools.rs`, which the window and the AI tool `encore` both use.
+- Not part of it: the small noise remover (`nnnoiseless`), a live effect inside the mixer.
+
+**Advance Voice Changer** (Voice card in Audio Edit; AI: `sound_change_voice`): speech to speech.
+
+- **Engine** (`halos-voice`): ContentVec hears what is said, SwiftF0 the melody, RVC v2 (the
+  pretrained `f0G48k`, 48 kHz) says it as somebody else, and the loudness of the original goes back
+  on top. All MIT; 281 MB to download. ONNX graphs without weights (`models/*.onnx`, built in) point
+  into the original `.pth` and `.bin` by offset: nothing is unpickled, converted or hosted again.
+  They are made by `scripts/encore/voice_graphs.py`, which also checks them against PyTorch.
+- **Voices** (`voices.rs`): ten, each a mixture of two or three of the model's 108 speakers, so
+  none is a real person. Picked by measuring (`examples/survey.rs`), not by ear: a speech
+  recognizer understands 88-97 % of the words, as of the recordings (the smallest speakers of the
+  model mumble: 40-60 %). Every recording of
+  a track counts as one person and moves to where the voice speaks; "Keep the Melody" for singing.
+- **In the edit** (`deeds::change_voice`): only what is heard is worked on. The new file keeps the
+  times of the recording, so trims, words and repairs fit, and becomes a take ("As Maya"). Another
+  voice is always made from the recording. Files are in `Music\Halos\Voices`; the same wish again
+  uses the same file.
+- **Measured** (RTX 2050): awake in 3 s, then about 6x as fast as the speech; about as long as the
+  speech on the processor, which is also used when a card has under 1.9 GB or fails. Pitch is
+  within 20 cents. A recording is mirrored at its ends: silence there made quiet parts unclear.
+- **Limits**: one speaker per recording, without music or much noise. The voice of a particular
+  person can't be copied, on purpose.
 
 ## 7. Earlier history (before 2026-12-14), short
 

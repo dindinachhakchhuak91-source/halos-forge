@@ -33,11 +33,13 @@ Editing: set_speed (slow motion, reverse; smooth:true makes slow motion fluid, e
 
 Sound: audio clips have volume_db, fades (audio_fade effect) and other audio_ effects. You can't listen, so check audio with audio_levels (peak/RMS dBFS over time of what playback and export hear; animation:true gives it per animation frame, to time drawings to the sound).
 
-Audio Edit is a full audio editor of its own (voice cleaning, multitrack, effects, text editing, mixing): the sound_ tools, with get_sound_edit first. There all times are SECONDS, also plain numbers, and undo is sound_undo. To make somebody's voice sound good: sound_add the file (or from_video:true for the video's sound), sound_voice {\"fix\":true}, sound_measure to check, then sound_save (to_video:true puts it back on the video). Edit talking with sound_text (hear, then cut ums or phrases). You can't listen: check with sound_measure (loudness, problems) and sound_look (a picture by pitch).
+Audio Edit is a full audio editor of its own (voice cleaning, multitrack, effects, text editing, mixing): the sound_ tools, with get_sound_edit first. There all times are SECONDS, also plain numbers, and undo is sound_undo. To make somebody's voice sound good: sound_add the file (or from_video:true for the video's sound), sound_voice {\"fix\":true}, sound_measure to check, then sound_save (to_video:true puts it back on the video). To have another person say a recording with the same acting: sound_change_voice. Edit talking with sound_text (hear, then cut ums or phrases). You can't listen: check with sound_measure (loudness, problems) and sound_look (a picture by pitch).
 
 Cutting somebody out of a video: rotoscope follows a subject through a clip from one rough box or outline (a small AI model, on any computer; the first time it needs the user's yes to a download). Look at several frames with snapshot afterwards; where the edge is off, correct it with edit_rotoscope and call rotoscope again from there. edit_rotoscope own_layer:true puts the subject above, so text can go behind them.
 
 Lighting: set_light puts a movable light on any clip (Advance Lighting), shading it as if it had depth: x/y in percent across the clip, height, color, ambient, contrast. It works on every computer. For a photo or video, make_light_map has an AI model work out the true shapes in it first (needs a graphics card, and the user's yes to a download the first time). Keyframe x/y to sweep the light. Check with snapshot.
+
+Halos Encore is the name of all AI models in Halos together (light maps, rotoscope, speech to text, voice changer). Only the one in use is loaded, one at a time; encore lists them and what is still to download. Never download one without the user's yes.
 
 Shadows: any clip (text, shape, picture) gets a shadow from the drop_shadow effect: add_effect {\"effect\":\"drop_shadow\",\"params\":[Distance px, Angle ° (135 = down-right), Radius px (softness), Intensity %, Red, Green, Blue]}, e.g. [12,135,16,60,0,0,0]. No shadow on titles unless the user asks for one; it is only for text whose color is close to what is behind it (white text over a bright sky). Text that already stands out (white on a dark background, or on a colored box like a label chip) gets none. Check with snapshot.
 
@@ -87,6 +89,7 @@ pub fn list() -> Vec<ToolDef> {
     let at = v.iter().position(|t| t.name == "remove_mask").map_or(v.len(), |i| i + 1);
     v.splice(at..at, crate::roto_tools::list());
     v.extend(crate::sound_tools::list());
+    v.extend(crate::encore_tools::list());
     v
 }
 
@@ -149,8 +152,8 @@ fn base_list() -> Vec<ToolDef> {
         tool("audio_levels", "Measure how loud the sound is over time: the same mix playback and export hear (audio tracks, mute/solo, clip volume and volume keyframes). You can't listen, so use this to check that music or a sound is there, that a fade works, or that nothing clips (peak above 0 dBFS). Returns peak and average (RMS) dBFS per step; -120 means silence. E.g. {\"from\":\"0s\",\"to\":\"5s\",\"step\":0.5}. With animation:true it measures the animation's sound (what the user sees as its waveform under the frames), one step per animation frame by default, and each level says which drawing `frame` (1-based) is on screen then: use it to time poses to beats or mouth shapes to speech, e.g. {\"animation\":true} and draw open mouths on frames whose peak_db is above -20.", json!({ "from": t("Default 0"), "to": t("Default the end of the sequence; at most 10 minutes after from"), "step": n("Seconds per measurement, default 0.5, or one animation frame with animation:true (at least 0.01)"), "animation": b("Measure the animation's sound instead of the open sequence's; levels also give the drawing frame") }), &[]),
         tool("export_video", "Export the sequence: video (mp4, mp4_hevc, mov_prores, webm), animation (gif, png_sequence), one picture (png, jpg: the frame at `at`, default the playhead) or sound only (wav, mp3, m4a). The same settings as the app's Export page. Pictures are rendered by the Halos app, so every format except sound needs it open (launch_app); sound-only formats also work without it. Returns when the file is written (video: about 2-4x real time at 1080p). The format comes from `format`, else from the path's extension (.png means one frame). Unset size and frame rate follow the sequence. For an animation, `transparent`:true omits its background (png, png_sequence, gif, webm, mov_prores). Examples: {\"path\":\"C:/Videos/ad.mp4\"}; {\"path\":\"C:/Videos/ad.mp4\",\"height\":720,\"quality\":\"small\"}; {\"path\":\"C:/Videos/loop.gif\",\"height\":480,\"fps\":15,\"from\":\"2s\",\"to\":\"6s\"}; {\"path\":\"C:/Videos/sprite.png\",\"transparent\":true}; {\"path\":\"C:/Videos/music.mp3\"}.", json!({ "path": s("Absolute path to write (overwritten if it exists). A png_sequence writes name_00001.png, name_00002.png, ... next to it"), "format": json!({ "type": "string", "enum": halos_export::Format::ALL.map(|f| f.id()), "description": "Default: from the path's extension" }), "height": n("Output height px, width keeps the sequence's shape (default the sequence size), e.g. 2160, 1080, 720, 480"), "fps": n("Frames per second (default the sequence's)"), "quality": json!({ "type": "string", "enum": ["high", "medium", "small"], "description": "Default high; small = smallest file" }), "audio": b("Include the sound in a video (default true)"), "audio_kbps": n("Sound bitrate, default 192 (AAC/MP3/Opus)"), "transparent": b("Animation only: export with a transparent background instead of its background (png, png_sequence, gif, webm, mov_prores)"), "from": t("Start (default: in point, or 0)"), "to": t("End, exclusive (default: out point, or the end of the last clip)"), "at": t("png/jpg: which frame (default the playhead)") }), &["path"]),
         tool("get_animation", "The frame-by-frame animation (the Animation workspace) of the open sequence: frames in order (number from 1, hold = how many sequence frames it stays on screen, start time), the current frame (under the playhead), layers (top first) and which one is active, onion skin, the drawing tool, brush, brush_size (px) and brush_opacity (%) and color, every brush with what it looks like, and its sound clips. A sequence becomes an animation with one frame and one layer the first time a frame or layer tool is used. It is separate from the video edit: its own frames, frame rate, playhead, sound and undo history (animation tools open it, like the Animation workspace; clip and track tools go back to the video edit). Sound: import_media, then add_sound. Each frame lists the layers drawn on (`drawn`) and how many Vector Pen strokes each has (`vector_strokes`, when any). Draw with draw, fill, move_drawing and clear_drawing; look at a frame with snapshot.", json!({}), &[]),
-        tool("draw", "Draw strokes on an animation frame, as one undo step: like dragging the pen. Coordinates are canvas pixels from the TOP-LEFT corner of the animation (x right, y down; the canvas is get_animation `size`), not the video edit's centered coordinates. Each stroke is `points` (a polyline: [[x,y],...] or [[x,y,pressure],...], pressure 0-1, default 1; more pressure = thicker/darker for most brushes; `pressure`:true makes any brush answer to it, false none, default the brush's own setting), or a shape: `ellipse` [cx,cy,rx,ry] or `rect` [x,y,w,h] (outlines; use fill to color them in). `smooth`:true draws a smooth curve through the points, so a few points make a curve. Unset options follow the current drawing tool (set_draw_tool). Drawing guides count too: with symmetry on (set_guide) every stroke is mirrored, and grid or perspective lines steer it. With a selection (select_area) only what's inside it changes. Tools: brush (with a brush: pencil, soft_pencil, colored_pencil, ink, hard_pen, soft_pen, marker, paint, dry_brush, bristle, airbrush, watercolor, charcoal, grunge, vector_pen), eraser, blur, smudge, clone (paints with the picture around `from` [x,y], to repeat or cover a spot), and for photos heal (what it passes over is filled in from around it: spots, dust, wires) and touch (`touch`: lighten, darken, vivid, fade or sharpen what's there, softly; `opacity` is how much). `mask`:true paints on the layer's mask instead: it hides the layer there, `show`:true brings it back (layer_mask). vector_pen keeps the line as a vector path, not pixels: crisp at any zoom, above the layer's painted pixels; `smooth` curves stay smooth, otherwise corners stay sharp; the eraser cuts vector lines (what it touches goes) and fill stops at them and colors under them. Example, a face on frame 1: {\"frame\":1,\"strokes\":[{\"ellipse\":[960,540,200,240],\"brush\":\"ink\",\"size\":10,\"color\":[20,20,20]},{\"points\":[[880,620],[960,670],[1040,620]],\"smooth\":true}]}. Then snapshot to look at it. While the Image workspace's picture is open (get_image) it draws on that instead. On pixel art every stroke is made with the pixel pen: [x,y] is a pixel, `size` is 1-64 px, brushes don't matter, and `ink` is paint, lighten, darken (shades what's there) or dither; draw_pixels sets exact pixels.", json!({
-            "strokes": json!({ "type": "array", "description": "Strokes in order; each {points | ellipse | rect, smooth, tool, brush, color, size, opacity, pressure, touch, show}", "items": { "type": "object" } }),
+        tool("draw", "Draw strokes on an animation frame, as one undo step: like dragging the pen. Coordinates are canvas pixels from the TOP-LEFT corner of the animation (x right, y down; the canvas is get_animation `size`), not the video edit's centered coordinates. Each stroke is `points` (a polyline: [[x,y],...] or [[x,y,pressure],...], pressure 0-1, default 1; more pressure = thicker/darker for most brushes; `pressure`:true makes any brush answer to it, false none, {sensitivity,size,opacity} says how (see set_draw_tool), default the brush's own setting), or a shape: `ellipse` [cx,cy,rx,ry] or `rect` [x,y,w,h] (outlines; use fill to color them in). `smooth`:true draws a smooth curve through the points, so a few points make a curve. Unset options follow the current drawing tool (set_draw_tool). Drawing guides count too: with symmetry on (set_guide) every stroke is mirrored, and grid or perspective lines steer it. With a selection (select_area) only what's inside it changes. Tools: brush (with a brush: pencil, soft_pencil, colored_pencil, ink, hard_pen, soft_pen, marker, paint, dry_brush, bristle, airbrush, watercolor, charcoal, grunge, vector_pen), eraser, blur, smudge, clone (paints with the picture around `from` [x,y], to repeat or cover a spot), and for photos heal (what it passes over is filled in from around it: spots, dust, wires) and touch (`touch`: lighten, darken, vivid, fade or sharpen what's there, softly; `opacity` is how much). `mask`:true paints on the layer's mask instead: it hides the layer there, `show`:true brings it back (layer_mask). vector_pen keeps the line as a vector path, not pixels: crisp at any zoom, above the layer's painted pixels; `smooth` curves stay smooth, otherwise corners stay sharp; the eraser cuts vector lines (what it touches goes) and fill stops at them and colors under them. Example, a face on frame 1: {\"frame\":1,\"strokes\":[{\"ellipse\":[960,540,200,240],\"brush\":\"ink\",\"size\":10,\"color\":[20,20,20]},{\"points\":[[880,620],[960,670],[1040,620]],\"smooth\":true}]}. Then snapshot to look at it. While the Image workspace's picture is open (get_image) it draws on that instead. On pixel art every stroke is made with the pixel pen: [x,y] is a pixel, `size` is 1-64 px, brushes don't matter, and `ink` is paint, lighten, darken (shades what's there) or dither; draw_pixels sets exact pixels.", json!({
+            "strokes": json!({ "type": "array", "description": "Strokes in order; each {points | ellipse | rect, smooth, tool, brush, color, size, opacity, pressure, edge, touch, show}", "items": { "type": "object" } }),
             "mask": b("Paint on the layer's mask: hides"),
             "show": b("With mask: brings back"),
             "touch": json!({ "type": "string", "enum": halos_core::Touch::ALL.map(|t| t.name()) }),
@@ -165,7 +168,8 @@ fn base_list() -> Vec<ToolDef> {
             "size": n("Brush diameter in canvas px at full pressure, default the current size"),
             "ink": json!({ "type": "string", "enum": ["paint", "lighten", "darken", "dither"], "description": "Pixel art only; default the current one" }),
             "opacity": n("Percent 1-100, default the current opacity"),
-            "pressure": b("The brush answers to the points' pressure; default as set for the brush"),
+            "pressure": json!({ "description": "The brush answers to the points' pressure: true, false, or {sensitivity, size, opacity} 0-100; default as set for the brush" }),
+            "edge": n("How sharp the brush's edge is: 0 soft, 100 sharp; default as set for the brush"),
             "frame": n("Frame number from 1, default the current frame"),
             "layer": s("Layer id or name, default the active layer"),
         }), &[]),
@@ -183,8 +187,8 @@ fn base_list() -> Vec<ToolDef> {
         tool("group_layers", "Put animation layers and/or groups into a new group (a folder in the Layers card, like Ctrl+G in the app), where the top one of them was; groups can hold groups. Give one group alone and `ungroup`:true to take it apart (its layers stay where they are). E.g. {\"layers\":[\"Eyes\",\"Mouth\"],\"name\":\"Face\"} or {\"layers\":[\"Face\"],\"ungroup\":true}.", json!({ "layers": json!({ "type": "array", "items": { "type": "string" }, "description": "Layer and group ids or names" }), "name": s("Group name (default \"Group N\")"), "ungroup": b("Take the one group given apart") }), &["layers"]),
         tool("set_background", "What the animation is drawn on (its background), as one undo step. Give one of: `color` [r,g,b] (plain color; default paper is [250,249,245]); `texture`, a preset: paper (off-white with a fine fiber grain), rough_paper (bumpy watercolor paper), kraft (brown packing paper), canvas (woven), grid (graph paper, blue squares every 32 px), lined (notebook lines every 32 px), dots (dot grid), chalkboard (dark green-gray; draw on it with light colors); or `picture`, a PNG/JPEG file path or a picture already in the project's media (name or id), which covers the whole canvas (filled and centered, cropped, never stretched). The background isn't a layer: the eraser shows it again, and fill treats it as empty. snapshot shows it. E.g. {\"texture\":\"kraft\"} or {\"picture\":\"C:/art/sky.png\"} or {\"color\":[20,24,40]}. `transparent`:true is no background at all (shown as a checkerboard), so saved pictures are see-through.", json!({ "transparent": b("No background"), "color": rgba("A plain color"), "texture": json!({ "type": "string", "enum": halos_core::backdrop::PaperTexture::ALL.map(|t| t.name()) }), "picture": s("A PNG/JPEG path (imported into the project's media) or a picture media name or id") }), &[]),
         tool("set_onion", "Onion skin of the animation: faint copies of nearby frames shown while drawing. E.g. {\"on\":true,\"before\":2,\"after\":1,\"opacity\":40}.", json!({ "on": b(""), "before": n("Frames shown before the current one, 0-12"), "after": n("Frames shown after, 0-12"), "opacity": n("Percent 0-100, of the nearest frame"), "faded": b("Show them faded in their own colors instead of tinted"), "front": b("Characters: also show the front page") }), &[]),
-        tool("set_draw_tool", "Pick the drawing tool of the Animation and Image workspaces, brush and/or color. Tools: select (move and transform), hand (move the canvas), brush, eraser, fill, blur, smudge, lasso, eyedropper, liquify, clone, shape, gradient, pen (pictures: the user draws a path; you use draw_path), heal, touch (with `touch`: lighten, darken, vivid, fade, sharpen). on_mask and mask_show make the user's brush paint on the layer's mask, hiding or showing. For pixel art: pixel_size, ink, round_tip, pixel_perfect (thin lines without doubled corners), shade, density, pixel_pressure and tile (lines leaving one side come in at the other, for seamless patterns). Brushes (what the brush tool draws with): pencil, soft_pencil (dark 6B graphite, coarse grain), colored_pencil (waxy; paper grain shows through, less when pressing harder), ink, hard_pen (crisp, even width), soft_pen (soft edge), marker, paint, dry_brush (ragged ink brush whose bristles run dry along the stroke: solid at the start, streaky at the end, so long strokes look best), bristle (solid with fine streaks along it), airbrush, watercolor, charcoal, grunge (torn edges, holes, splatter dots and drips running down), vector_pen (a clean line kept as a vector path, crisp at any zoom); picking a brush also picks the brush tool; ready-made brushes with a shaped tip: Calligraphy, Chalk, Hair, Splatter, Clouds, Leaves, Grass, Stars, Sparkle, Halftone, Hatching, Stitches; a brush of the user's own (get_brushes) is picked by its name. Size is the brush diameter in canvas px (1-400), opacity a percent. Pen smoothing for strokes drawn in the app, one at a time (turning one on turns the other off): stabilizer (the line trails the pen on a string, so wobbles never reach it; lags behind the pen) or weighted (steadies the line without trailing). Each is true/false, a strength 1-100 (turns it on), or {on, amount}; `draw` uses its points as given. The other options are for the user's own pen: quick_shape (holding still at the end of a stroke makes a clean line, circle or box), textured_eraser (the eraser rubs with the brush's texture; draw uses it too), fill_tolerance, fill_gap, fill_all_layers, lasso and liquify_mode; frame_bar:false hides the frames, for plain drawing; tray:false hides the Tray, for more room; colors_card:false folds the Colors card under Layers (recent colors and palettes), true opens it. pressure:true makes the brush (or eraser, blur, smudge, clone) picked by this call, or else the one in use, answer to pen pressure: a brush of nearly even width (hard_pen, marker, paint, watercolor, Halftone...) then gets thin with a light touch; false makes every touch full pressure; \"own\" is how the brush was made. It's remembered for each brush in every project, and draw follows it. E.g. {\"weighted\":60} or {\"brush\":\"ink\",\"color\":[226,85,59],\"size\":8}.", json!({ "tool": json!({ "type": "string", "enum": DrawTool::ALL.map(|t| t.name()) }), "brush": s("A built-in brush (pencil, soft_pencil, colored_pencil, ink, hard_pen, soft_pen, marker, paint, dry_brush, bristle, airbrush, watercolor, charcoal, grunge, vector_pen) or the name of one of the user's own (get_brushes)"), "color": rgba("Drawing color"), "size": n("Brush diameter px, 1-400"), "opacity": n("Percent 1-100"), "quick_shape": b(""), "textured_eraser": b(""), "fill_tolerance": n("Percent"), "fill_gap": n("px, 0-60"), "fill_all_layers": b(""), "lasso": json!({ "type": "string", "enum": ["freehand", "rectangle", "ellipse", "automatic"] }), "touch": json!({ "type": "string", "enum": halos_core::Touch::ALL.map(|t| t.name()) }), "on_mask": b("Paint on the layer's mask"), "mask_show": b("On a mask, bring back instead of hide"), "liquify_mode": json!({ "type": "string", "enum": halos_core::warp::LiquifyMode::ALL.map(|m| m.name()) }), "frame_bar": b("Show the frames (animation) or not (plain drawing)"), "tray": b("Show the Tray (the tool strip at the bottom)"), "colors_card": b("Open the Colors card under Layers"), "pixel_size": n("Pixel pen, 1-64 px"), "ink": json!({ "type": "string", "enum": ["paint", "lighten", "darken", "dither"], "description": "What the pixel pen puts down" }), "round_tip": b("Pixel pen: round instead of square"), "pixel_perfect": b("1 px lines without doubled corners"), "shade": n("Percent one lighten or darken stroke goes"), "density": n("Percent of the pattern dither covers"), "pixel_pressure": b("Pen pressure changes the pixel pen's size"), "tile": b("Lines go on at the other side; the app shows copies around"), "shape": json!({ "type": "string", "enum": ["line", "rectangle", "ellipse"], "description": "What the shape tool draws" }), "shape_filled": b(""), "gradient_radial": b("The gradient tool goes in a circle"), "gradient_to": json!({ "description": "[r,g,b] the gradient tool ends in, or \"nothing\" to fade away" }), "pressure": json!({ "description": "true, false or \"own\": pen pressure for this brush or tool" }), "stabilizer": json!({ "description": "true/false, a strength 1-100, or {on, amount}" }), "weighted": json!({ "description": "true/false, a strength 1-100, or {on, amount}" }) }), &[]),
-        tool("get_brushes", "The user's brush library, shared by every project: built-in brushes (name, what they look like, favorite), brushes of their own with their settings, whether each answers to pen `pressure` (on, off, or own_on / own_off: as it was made), the favorites, whether the app's brush list shows only favorites, and the brush in use.", json!({}), &[]),
+        tool("set_draw_tool", "Pick the drawing tool of the Animation and Image workspaces, brush and/or color. Tools: select (move and transform), hand (move the canvas), brush, eraser, fill, blur, smudge, lasso, eyedropper, liquify, clone, shape, gradient, pen (pictures: the user draws a path; you use draw_path), heal, touch (with `touch`: lighten, darken, vivid, fade, sharpen). on_mask and mask_show make the user's brush paint on the layer's mask, hiding or showing. For pixel art: pixel_size, ink, round_tip, pixel_perfect (thin lines without doubled corners), shade, density, pixel_pressure and tile (lines leaving one side come in at the other, for seamless patterns). Brushes (what the brush tool draws with): pencil, soft_pencil (dark 6B graphite, coarse grain), colored_pencil (waxy; paper grain shows through, less when pressing harder), ink, hard_pen (crisp, even width), soft_pen (soft edge), marker, paint, dry_brush (ragged ink brush whose bristles run dry along the stroke: solid at the start, streaky at the end, so long strokes look best), bristle (solid with fine streaks along it), airbrush, watercolor, charcoal, grunge (torn edges, holes, splatter dots and drips running down), vector_pen (a clean line kept as a vector path, crisp at any zoom); picking a brush also picks the brush tool; ready-made brushes with a shaped tip: Calligraphy, Chalk, Hair, Splatter, Clouds, Leaves, Grass, Stars, Sparkle, Halftone, Hatching, Stitches; a brush of the user's own (get_brushes) is picked by its name. Size is the brush diameter in canvas px (1-400), opacity a percent. Pen smoothing for strokes drawn in the app, one at a time (turning one on turns the other off): stabilizer (the line trails the pen on a string, so wobbles never reach it; lags behind the pen) or weighted (steadies the line without trailing). Each is true/false, a strength 1-100 (turns it on), or {on, amount}; `draw` uses its points as given. The other options are for the user's own pen: quick_shape (holding still at the end of a stroke makes a clean line, circle or box), textured_eraser (the eraser rubs with the brush's texture; draw uses it too), fill_tolerance, fill_gap, fill_all_layers, lasso and liquify_mode; frame_bar:false hides the frames, for plain drawing; tray:false hides the Tray, for more room; colors_card:false folds the Colors card under Layers (recent colors and palettes), true opens it. pressure:true makes the brush (or eraser, blur, smudge, clone) picked by this call, or else the one in use, answer to pen pressure: a brush of nearly even width (hard_pen, marker, paint, watercolor, Halftone...) then gets thin with a light touch; false makes every touch full pressure; \"own\" is how the brush was made. How it answers is set with pressure:{sensitivity,size,opacity}, each 0-100 (what you leave out stays): sensitivity is how light a touch is enough (50 as the pen says, higher gets strong sooner, lower needs a hard press), size is how much thinner the lightest touch is (0 same width, 100 down to nothing), opacity how much paler (0 same, 100 see-through; not for vector_pen). edge 0-100 is how sharp the brush's edge is (0 soft like an airbrush, 100 a crisp line at any size; \"own\" as it was made; not for brushes with bristles, holes or a shaped tip). They're remembered for each brush (and the eraser, blur...) in every project, and draw follows them. pixel_pressure takes the same for pixel art. E.g. {\"brush\":\"ink\",\"pressure\":{\"sensitivity\":70,\"size\":90},\"edge\":100}, {\"weighted\":60} or {\"brush\":\"ink\",\"color\":[226,85,59],\"size\":8}.", json!({ "tool": json!({ "type": "string", "enum": DrawTool::ALL.map(|t| t.name()) }), "brush": s("A built-in brush (pencil, soft_pencil, colored_pencil, ink, hard_pen, soft_pen, marker, paint, dry_brush, bristle, airbrush, watercolor, charcoal, grunge, vector_pen) or the name of one of the user's own (get_brushes)"), "color": rgba("Drawing color"), "size": n("Brush diameter px, 1-400"), "opacity": n("Percent 1-100"), "quick_shape": b(""), "textured_eraser": b(""), "fill_tolerance": n("Percent"), "fill_gap": n("px, 0-60"), "fill_all_layers": b(""), "lasso": json!({ "type": "string", "enum": ["freehand", "rectangle", "ellipse", "automatic"] }), "touch": json!({ "type": "string", "enum": halos_core::Touch::ALL.map(|t| t.name()) }), "on_mask": b("Paint on the layer's mask"), "mask_show": b("On a mask, bring back instead of hide"), "liquify_mode": json!({ "type": "string", "enum": halos_core::warp::LiquifyMode::ALL.map(|m| m.name()) }), "frame_bar": b("Show the frames (animation) or not (plain drawing)"), "tray": b("Show the Tray (the tool strip at the bottom)"), "colors_card": b("Open the Colors card under Layers"), "pixel_size": n("Pixel pen, 1-64 px"), "ink": json!({ "type": "string", "enum": ["paint", "lighten", "darken", "dither"], "description": "What the pixel pen puts down" }), "round_tip": b("Pixel pen: round instead of square"), "pixel_perfect": b("1 px lines without doubled corners"), "shade": n("Percent one lighten or darken stroke goes"), "density": n("Percent of the pattern dither covers"), "pixel_pressure": json!({ "description": "Pen pressure changes the pixel pen's size: true, false, or {sensitivity, size, opacity} 0-100" }), "tile": b("Lines go on at the other side; the app shows copies around"), "shape": json!({ "type": "string", "enum": ["line", "rectangle", "ellipse"], "description": "What the shape tool draws" }), "shape_filled": b(""), "gradient_radial": b("The gradient tool goes in a circle"), "gradient_to": json!({ "description": "[r,g,b] the gradient tool ends in, or \"nothing\" to fade away" }), "pressure": json!({ "description": "Pen pressure for this brush or tool: true, false, \"own\", or {sensitivity, size, opacity} 0-100" }), "edge": json!({ "description": "How sharp this brush's or tool's edge is: 0 soft to 100 sharp, or \"own\"" }), "stabilizer": json!({ "description": "true/false, a strength 1-100, or {on, amount}" }), "weighted": json!({ "description": "true/false, a strength 1-100, or {on, amount}" }) }), &[]),
+        tool("get_brushes", "The user's brush library, shared by every project: built-in brushes (name, what they look like, favorite), brushes of their own with their settings, whether each answers to pen `pressure` (on, off, or own_on / own_off: as it was made), `set_by_hand` (pressure settings and edges changed from how the brush was made), the favorites, whether the app's brush list shows only favorites, and the brush in use.", json!({}), &[]),
         tool("save_brush", "Make a brush of the user's own, or change one (give its name, or `replace` to rename it). It starts from a built-in `base` brush (its texture: grain, bristles, grunge...; default ink, not vector_pen) and its settings; set any of the rest. Fractions are 0-1. `tip_image` is the absolute path of a PNG stamped along the line instead of a round dab (a dark mark on white, or a picture with transparency; cropped to the mark, at most 128 px); \"\" goes back to a round tip. Saved for every project and picked for drawing (unless use:false). E.g. {\"name\":\"Leaf stamp\",\"base\":\"ink\",\"tip_image\":\"C:/pics/leaf.png\",\"spacing\":0.6,\"follow\":true,\"scatter\":0.2}.", json!({
             "name": s("1-40 characters, not a built-in brush's name"),
             "replace": s("The name of the user's brush to change (to rename it)"),
@@ -1328,6 +1332,7 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Result<Value, String>
         }
         "set_light" => set_light(h, args),
         crate::light_tools::NAME => crate::light_tools::call(h, args),
+        crate::encore_tools::NAME => crate::encore_tools::call(h, args),
         _ if crate::roto_tools::is(name) => crate::roto_tools::call(h, name, args),
         "set_transition" => {
             let c = clip_of(h, args, "clip")?;
@@ -1852,7 +1857,21 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Result<Value, String>
             let size = size_arg(args)?;
             let opacity = opacity_arg(args)?;
             let pressure = pressure_arg(get(args, "pressure"))?;
+            let edge = edge_arg(get(args, "edge"))?;
             let old = h.project().view.draw.clone();
+            if let Some(Some(_)) = edge {
+                // Said before anything changes.
+                let mut d = old.clone();
+                match &brush {
+                    Some(Ok(b)) => d.use_brush(*b),
+                    Some(Err(c)) => d.use_custom(c),
+                    None => {}
+                }
+                d.tool = tool.unwrap_or(d.tool);
+                if d.edge_made(d.tool, h.brushes()).is_none() {
+                    return Err(format!("{} has no plain edge to change", d.pressure_key(d.tool).trim_start_matches("tool:")));
+                }
+            }
             crate::canvas_tools::tool_options(h, args)?;
             let stabilizer = smoothing_arg(args, "stabilizer", old.stabilizer)?;
             let weighted = smoothing_arg(args, "weighted", old.weighted)?;
@@ -1892,12 +1911,22 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Result<Value, String>
                 out["custom_brush"] = json!(c);
             }
             let st = st.clone();
-            if let Some(on) = pressure {
-                let lib = h.brushes();
-                lib.set_pressure(&st.pressure_key(st.tool), on);
+            let (lib, key) = (h.brushes(), st.pressure_key(st.tool));
+            let made = st.edge_made(st.tool, lib);
+            match pressure {
+                Some(PressureArg::Switch(on)) => lib.set_pressure(&key, on),
+                Some(PressureArg::Set(v)) => lib.set_press(&key, press_arg(v, st.press(st.tool, lib)).map_err(|e| format!("`pressure` {e}"))?),
+                None => {}
+            }
+            if let Some(e) = edge {
+                lib.set_edge(&key, e.filter(|e| Some(*e) != made));
+            }
+            if pressure.is_some() || edge.is_some() {
                 lib.save()?;
             }
-            out["pressure"] = pressure_json(&st, st.tool, h.brushes());
+            out["pressure"] = pressure_json(&st, st.tool, lib);
+            out["pressure_settings"] = json!(st.press(st.tool, lib));
+            out["edge"] = json!(made.map(|m| lib.edge(&key).unwrap_or(m)));
             Ok(out)
         }
         "get_brushes" => {
@@ -1907,6 +1936,7 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Result<Value, String>
                 "built_in": BrushKind::ALL.map(|b| json!({ "name": b.name(), "looks": b.about(), "favorite": lib.is_favorite(b.name()), "pressure": brush_pressure(lib, b, None) })),
                 "ready_made": halos_core::brushes::extras().iter().map(|c| json!({ "name": c.name, "favorite": lib.is_favorite(&c.name), "pressure": brush_pressure(lib, c.base, Some(c)) })).collect::<Vec<_>>(),
                 "yours": lib.custom.iter().map(|c| brush_json(lib, c)).collect::<Vec<_>>(),
+                "set_by_hand": { "pressure": lib.press, "edge": lib.edges },
                 "favorites": lib.favorites,
                 "only_favorites": lib.only_favorites,
                 "in_use": current.custom.clone().unwrap_or_else(|| current.brush.name().to_string()),
@@ -2099,20 +2129,30 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Result<Value, String>
                 if let Some(v) = opacity_arg(&one("opacity"))? {
                     ds.opacity = v;
                 }
-                let pressure = match pressure_arg(opt("pressure")).map_err(|e| format!("stroke {}: {e}", k + 1))? {
-                    Some(on) => halos_core::paint::Pressure::from_switch(on),
+                let at = |e: String| format!("stroke {}: {e}", k + 1);
+                let spec = ds.brush_spec(tool).expect("a painting tool");
+                use halos_core::paint::Pressure;
+                let pressure = match pressure_arg(opt("pressure")).map_err(at)? {
+                    Some(PressureArg::Switch(Some(true))) => h.brushes().pressure_on(&ds.pressure_key(tool)),
+                    Some(PressureArg::Switch(on)) => Pressure::from_switch(on),
+                    Some(PressureArg::Set(v)) => Pressure::Set(press_arg(v, ds.press(tool, h.brushes())).map_err(|e| at(format!("`pressure` {e}")))?),
                     None => ds.pressure(tool, h.brushes()),
+                };
+                let edge = match edge_arg(opt("edge")).map_err(at)? {
+                    Some(e) => e,
+                    None => ds.edge(tool, h.brushes()),
                 };
                 let mut pts = stroke_points(st).map_err(|e| format!("stroke {}: {e}", k + 1))?;
                 for p in &mut pts {
-                    p.pressure = pressure.force(p.pressure);
                     if pixels {
-                        // [x, y] is that pixel, not its corner.
-                        (p.x, p.y) = (p.x + 0.5, p.y + 0.5);
+                        // The pixel pen has pressure settings of its own. [x, y] is that
+                        // pixel, not its corner.
+                        *p = halos_core::paint::Point { x: p.x + 0.5, y: p.y + 0.5, pressure: if pressure == Pressure::Off { 1.0 } else { p.pressure } };
+                    } else {
+                        p.pressure = pressure.force(&spec, p.pressure);
                     }
                 }
                 let smooth = get(st, "smooth").or_else(|| get(args, "smooth")).and_then(Value::as_bool).unwrap_or(false);
-                let spec = ds.brush_spec(tool).expect("a painting tool");
                 dabs += pts.len();
                 // Drawing assist: strokes keep to the guide's lines.
                 let pts = match halos_core::guides::Assist::new(&guides, w, ht) {
@@ -2146,7 +2186,8 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Result<Value, String>
                     let own = if ds.custom.is_some() { ds.custom_brush(DrawTool::Brush, h.brushes()).cloned() } else { None };
                     stroke = stroke.textured(own.as_ref());
                 }
-                stroke = stroke.with_pressure(pressure);
+                stroke = stroke.with_pressure(pressure).with_edge(edge);
+                let wide: Vec<f32> = pts.iter().map(|p| stroke.radius(p.pressure)).collect();
                 stroke = if tool == DrawTool::Clone {
                     let from: [f32; 2] = match opt("from") {
                         Some(v) => serde_json::from_value(v.clone()).map_err(|_| "`from` is [x, y] in canvas px")?,
@@ -2165,12 +2206,12 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Result<Value, String>
                 if tool == DrawTool::Eraser && limit.is_none() {
                     // The eraser cuts vector lines too.
                     for m in guides.copies(w, ht) {
-                        let tip = |p: &halos_core::paint::Point| {
-                            let (x, y) = halos_core::guides::place(&m, p.x, p.y);
-                            [x, y, halos_core::paint::brush_radius(&spec, p.pressure)]
+                        let tip = |i: usize| {
+                            let (x, y) = halos_core::guides::place(&m, pts[i].x, pts[i].y);
+                            [x, y, wide[i]]
                         };
-                        for (i, p) in pts.iter().enumerate() {
-                            vectors_changed |= halos_core::vector::erase(&mut vectors, tip(&pts[i.saturating_sub(1)]), tip(p));
+                        for i in 0..pts.len() {
+                            vectors_changed |= halos_core::vector::erase(&mut vectors, tip(i.saturating_sub(1)), tip(i));
                         }
                     }
                 }
@@ -2612,21 +2653,58 @@ fn brush_named(h: &mut dyn Host, name: &str) -> Result<Result<BrushKind, halos_c
     })
 }
 
-/// One of the user's brushes, for an agent (the tip picture as its size only).
-/// `pressure` as given: true, false or "own" (`Some(None)`); `None` when left out.
-fn pressure_arg(v: Option<&Value>) -> Result<Option<Option<bool>>, String> {
+/// `pressure` as given.
+#[derive(Clone, Copy)]
+enum PressureArg<'a> {
+    /// true, false or "own" (`None`).
+    Switch(Option<bool>),
+    /// Its settings, already looked over (see [`press_arg`]).
+    Set(&'a Value),
+}
+
+fn pressure_arg(v: Option<&Value>) -> Result<Option<PressureArg<'_>>, String> {
+    Ok(Some(match v {
+        None => return Ok(None),
+        Some(Value::Bool(on)) => PressureArg::Switch(Some(*on)),
+        Some(Value::String(s)) if s.eq_ignore_ascii_case("own") => PressureArg::Switch(None),
+        Some(v) => {
+            press_arg(v, Default::default()).map_err(|e| format!("`pressure` {e}"))?;
+            PressureArg::Set(v)
+        }
+    }))
+}
+
+/// Pen pressure settings as given ({sensitivity, size, opacity}, percent); what's left out
+/// stays as `now`.
+pub(crate) fn press_arg(v: &Value, now: halos_core::paint::Press) -> Result<halos_core::paint::Press, String> {
+    const HOW: &str = "is true, false, \"own\" (as the brush was made) or {sensitivity, size, opacity}, each 0-100";
+    let o = v.as_object().filter(|o| !o.is_empty()).ok_or(HOW)?;
+    let mut s = now;
+    for (key, v) in o {
+        let slot = match key.as_str() {
+            "sensitivity" => &mut s.sensitivity,
+            "size" => &mut s.size,
+            "opacity" => &mut s.opacity,
+            _ => return Err(HOW.into()),
+        };
+        *slot = v.as_f64().filter(|v| (0.0..=100.0).contains(v)).ok_or(HOW)?.round() as u8;
+    }
+    Ok(s)
+}
+
+/// `edge` as given: percent, or "own" (`Some(None)`); `None` when left out.
+fn edge_arg(v: Option<&Value>) -> Result<Option<Option<u8>>, String> {
     match v {
         None => Ok(None),
-        Some(Value::Bool(on)) => Ok(Some(Some(*on))),
         Some(Value::String(s)) if s.eq_ignore_ascii_case("own") => Ok(Some(None)),
-        Some(_) => Err("`pressure` is true, false or \"own\" (as the brush was made)".into()),
+        Some(v) => v.as_f64().filter(|v| (0.0..=100.0).contains(v)).map(|v| Some(Some(v.round() as u8))).ok_or("`edge` is 0 (soft) to 100 (sharp), or \"own\" (as the brush was made)".into()),
     }
 }
 
 fn pressure_name(p: halos_core::paint::Pressure, felt: bool) -> Value {
     use halos_core::paint::Pressure;
     json!(match (p, felt) {
-        (Pressure::On, _) => "on",
+        (Pressure::On | Pressure::Set(_), _) => "on",
         (Pressure::Off, _) => "off",
         (Pressure::Own, true) => "own_on",
         (Pressure::Own, false) => "own_off",
@@ -2643,6 +2721,7 @@ fn brush_pressure(lib: &halos_core::BrushLibrary, kind: BrushKind, c: Option<&ha
     pressure_name(p, p.felt(kind, halos_core::paint::PaintOp::Paint, c))
 }
 
+/// One of the user's brushes, for an agent (the tip picture as its size only).
 fn brush_json(lib: &halos_core::BrushLibrary, c: &halos_core::CustomBrush) -> Value {
     json!({
         "name": c.name,
@@ -2923,7 +3002,7 @@ mod tests {
         assert_eq!(call_ok(&mut h, "set_onion", json!({ "before": 3, "opacity": 25 }))["before"], 3);
         let mut tool = call_ok(&mut h, "set_draw_tool", json!({ "tool": "Smudge", "color": [226, 85, 59] }));
         assert!(tool.as_object_mut().unwrap().remove("options").is_some(), "the tools' options come along");
-        assert_eq!(tool, json!({ "tool": "smudge", "brush": "pencil", "color": [226, 85, 59, 255], "size": 12.0, "opacity": 100.0, "stabilizer": { "on": false, "amount": 50.0 }, "weighted": { "on": false, "amount": 50.0 }, "smoothing": "stabilizer", "pressure": "own_on" }));
+        assert_eq!(tool, json!({ "tool": "smudge", "brush": "pencil", "color": [226, 85, 59, 255], "size": 12.0, "opacity": 100.0, "stabilizer": { "on": false, "amount": 50.0 }, "weighted": { "on": false, "amount": 50.0 }, "smoothing": "stabilizer", "pressure": "own_on", "pressure_settings": { "sensitivity": 50, "size": 40, "opacity": 50 }, "edge": 40 }));
         // Picking a brush picks the brush tool.
         assert_eq!(call_ok(&mut h, "set_draw_tool", json!({ "brush": "Watercolor" }))["tool"], "brush");
         let a = call_ok(&mut h, "get_animation", json!({}));
@@ -3360,6 +3439,31 @@ mod tests {
         assert_eq!([of("built_in", "ink"), of("built_in", "hard_pen"), of("built_in", "marker"), of("ready_made", "Halftone")], ["off", "on", "own_off", "own_off"]);
         assert_eq!(set(&mut h, json!({ "brush": "ink", "pressure": "own" })), "own_on");
         assert!(call(&mut h, "set_draw_tool", &json!({ "pressure": "loud" })).unwrap_err().contains("true, false"));
+        // How it answers: what's left out stays, and it's kept for the brush.
+        let r = call(&mut h, "set_draw_tool", &json!({ "brush": "hard_pen", "pressure": { "size": 50 } })).unwrap();
+        assert_eq!((&r["pressure"], &r["pressure_settings"]), (&json!("on"), &json!({ "sensitivity": 50, "size": 50, "opacity": 0 })));
+        let half = light(&mut h, json!({}));
+        assert!((20..=24).contains(&half), "about half as thick with a light touch: {half}");
+        let r = call(&mut h, "set_draw_tool", &json!({ "pressure": { "sensitivity": 95 } })).unwrap();
+        assert_eq!(r["pressure_settings"], json!({ "sensitivity": 95, "size": 50, "opacity": 0 }));
+        assert!(light(&mut h, json!({})) > half + 6, "a lighter touch is enough");
+        assert!(light(&mut h, json!({ "pressure": { "sensitivity": 50, "size": 90 } })) < 10, "one stroke can say otherwise");
+        assert_eq!(light(&mut h, json!({ "pressure": { "size": 0, "opacity": 100, "sensitivity": 50 } })), 0, "too pale to count");
+        // Switched off and on again, the settings are still there; "own" forgets them.
+        assert_eq!(set(&mut h, json!({ "pressure": false })), "off");
+        assert_eq!(call(&mut h, "set_draw_tool", &json!({ "pressure": true })).unwrap()["pressure_settings"]["sensitivity"], 95);
+        assert_eq!(call(&mut h, "get_brushes", &json!({})).unwrap()["set_by_hand"]["pressure"]["hard_pen"]["size"], 50);
+        assert_eq!(call(&mut h, "set_draw_tool", &json!({ "pressure": "own" })).unwrap()["pressure_settings"]["size"], 15);
+        for bad in [json!({ "pressure": { "size": 101 } }), json!({ "pressure": { "weight": 5 } }), json!({ "edge": 120 }), json!({ "brush": "bristle", "edge": 50 })] {
+            assert!(call(&mut h, "set_draw_tool", &bad).is_err(), "{bad}");
+        }
+        // The edge: soft or sharp, for the brush or for one stroke.
+        assert_eq!(call(&mut h, "set_draw_tool", &json!({ "brush": "ink", "edge": 0 })).unwrap()["edge"], 0);
+        let soft = light(&mut h, json!({ "pressure": false }));
+        assert!(soft + 6 < light(&mut h, json!({ "pressure": false, "edge": 100 })), "{soft}");
+        assert_eq!(call(&mut h, "set_draw_tool", &json!({ "edge": "own" })).unwrap()["edge"], 100);
+        let px = call(&mut h, "set_draw_tool", &json!({ "pixel_pressure": { "opacity": 30 } })).unwrap();
+        assert_eq!(px["options"]["pixel"]["pressure_settings"], json!({ "sensitivity": 50, "size": 100, "opacity": 30 }));
         // The Tray can be put away.
         assert_eq!(call(&mut h, "set_draw_tool", &json!({ "tray": false })).unwrap()["options"]["tray"], json!(false));
         assert!(!h.project().view.draw.tray_open);
@@ -3674,7 +3778,7 @@ mod tests {
         let q = r["lighting"]["qualities"].as_array().unwrap();
         assert_eq!((q.len(), q[0]["available"].clone()), (3, json!(true)));
         for x in &q[1..] {
-            assert!(x["available"] == true || x["needs"].as_str().is_some_and(|n| n.contains("graphics card") || n.contains("model")), "{x}");
+            assert!(x["available"] == true || x["needs"].as_str().is_some_and(|n| n.contains("graphics card") || n.contains("Halos Encore")), "{x}");
         }
         assert_eq!(call_ok(&mut h, "describe", json!({ "topic": "lighting" }))["qualities"][0]["quality"], "standard");
         // A quality this computer can't run is kept, and drawn as Standard.

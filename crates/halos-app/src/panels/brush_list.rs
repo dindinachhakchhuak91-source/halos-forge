@@ -168,7 +168,7 @@ fn list(ui: &mut egui::Ui, lib: &halos_core::BrushLibrary, current: Pick, by_hol
                 };
                 let (on, own) = (current == *pick, matches!(pick, Pick::Own(_)));
                 let fav = lib.is_favorite(&name);
-                let item = brush_item(ui, *look, lib.pressure(&name), &label, on, fav, own);
+                let item = brush_item(ui, *look, (lib.pressure(&name), lib.edge(&name)), &label, on, fav, own);
                 let released_here = by_hold && release.is_some_and(|p| item.pick_area.contains(p));
                 if item.star {
                     actions.push(Action::Favorite(name, !fav));
@@ -226,7 +226,7 @@ struct ItemResponse {
 /// One brush in the list: its name small, a sample stroke under it, and its star in the
 /// bottom right corner (gold for a favorite). The user's own brushes also get an edit
 /// button on hover.
-fn brush_item(ui: &mut egui::Ui, look: Look, pressure: Pressure, label: &str, on: bool, fav: bool, own: bool) -> ItemResponse {
+fn brush_item(ui: &mut egui::Ui, look: Look, set: Set, label: &str, on: bool, fav: bool, own: bool) -> ItemResponse {
     let (r, resp) = ui.allocate_exact_size(ITEM, Sense::click());
     // On top of the item, so their clicks are theirs.
     let star_rect = Rect::from_center_size(r.right_bottom() - vec2(15.0, 15.0), Vec2::splat(22.0));
@@ -247,7 +247,7 @@ fn brush_item(ui: &mut egui::Ui, look: Look, pressure: Pressure, label: &str, on
     let name_color = if on || hovered { Color32::WHITE } else { theme::TEXT_DIM };
     p.text(r.left_top() + vec2(10.0, 6.0), Align2::LEFT_TOP, label, FontId::proportional(11.5), name_color);
     let sample_rect = Rect::from_min_max(r.left_top() + vec2(10.0, 22.0), r.right_bottom() - vec2(30.0, 5.0));
-    sample(ui, &p, sample_rect, look, pressure, None);
+    sample(ui, &p, sample_rect, look, set, None);
 
     let star_hot = star_resp.hovered();
     if fav {
@@ -350,12 +350,15 @@ fn sample_size(look: Look) -> f32 {
     }
 }
 
+/// How a brush is set: its pen pressure, and how sharp its edge is if that was changed.
+pub(super) type Set = (Pressure, Option<u8>);
+
 /// A sample stroke of a brush filling `r`: a gentle S-curve, light at the ends like a pen
 /// stroke, painted by the brush engine at twice the size for sharpness. It's made once
 /// and kept, one picture per brush (`slot` overrides which, e.g. for the brush editor),
-/// and made again when the brush or its pen pressure setting changes. The Vector Pen's also shows the anchors and
+/// and made again when the brush or how it's set changes. The Vector Pen's also shows the anchors and
 /// handles of its path.
-pub(super) fn sample(ui: &egui::Ui, p: &egui::Painter, r: Rect, look: Look, pressure: Pressure, slot: Option<&str>) {
+pub(super) fn sample(ui: &egui::Ui, p: &egui::Painter, r: Rect, look: Look, set: Set, slot: Option<&str>) {
     const SCALE: f32 = 2.0;
     let (w, h) = ((r.width() * SCALE).round().max(1.0) as u32, (r.height() * SCALE).round().max(1.0) as u32);
     let amp = h as f32 * 0.28;
@@ -369,20 +372,26 @@ pub(super) fn sample(ui: &egui::Ui, p: &egui::Painter, r: Rect, look: Look, pres
         Look::Built(b) => (format!("built:{}", b.name()), 0),
         Look::Own(c) => (format!("own:{}", c.name.to_lowercase()), c.signature()),
     };
-    let sig = (sig, pressure);
+    let sig = (sig, set);
     let id = egui::Id::unique(("anim_brush_sample", slot.unwrap_or(&key), w, h));
-    let kept = ui.ctx().data(|d| d.get_temp::<((u64, Pressure), egui::TextureHandle)>(id)).filter(|(s, _)| *s == sig);
+    let kept = ui.ctx().data(|d| d.get_temp::<((u64, Set), egui::TextureHandle)>(id)).filter(|(s, _)| *s == sig);
     let tex = match kept {
         Some((_, t)) => t,
         None => {
+            let (pressure, edge) = set;
+            let size = sample_size(look) * SCALE;
+            let (kind, own) = match look {
+                Look::Built(b) => (b, None),
+                Look::Own(c) => (c.base, Some(c)),
+            };
+            let spec = BrushSpec { kind, op: PaintOp::Paint, color: INK, size, opacity: 1.0 };
             let pts: Vec<Point> = (0..=96)
                 .map(|i| {
                     let t = i as f32 / 96.0;
                     let (q, _) = at(t);
-                    Point { x: q.x, y: q.y, pressure: pressure.force((t * std::f32::consts::PI).sin().max(0.0).powf(0.6)) }
+                    Point { x: q.x, y: q.y, pressure: pressure.force(&spec, (t * std::f32::consts::PI).sin().max(0.0).powf(0.6)) }
                 })
                 .collect();
-            let size = sample_size(look) * SCALE;
             let mut raster = Raster::default();
             match look {
                 Look::Built(b) if b.is_vector() => {
@@ -391,12 +400,8 @@ pub(super) fn sample(ui: &egui::Ui, p: &egui::Painter, r: Rect, look: Look, pres
                     }
                 }
                 _ => {
-                    let (kind, own) = match look {
-                        Look::Built(b) => (b, None),
-                        Look::Own(c) => (c.base, Some(c)),
-                    };
-                    let s = halos_core::paint::Stroke::new(BrushSpec { kind, op: PaintOp::Paint, color: INK, size, opacity: 1.0 }, &raster, w, h);
-                    halos_core::paint::run_stroke(&mut raster, s.with_brush(own).with_pressure(pressure), &pts);
+                    let s = halos_core::paint::Stroke::new(spec, &raster, w, h);
+                    halos_core::paint::run_stroke(&mut raster, s.with_brush(own).with_pressure(pressure).with_edge(edge), &pts);
                 }
             }
             let mut px = Vec::with_capacity((w * h * 4) as usize);

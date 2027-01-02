@@ -402,7 +402,7 @@ fn named(what: &str) -> String {
     }
 }
 
-const GET: &str = "Downloads the small AI model once, from huggingface.co and nuget.org. It then works without the internet";
+const GET: &str = "Gets this part of Halos Encore once, from huggingface.co and nuget.org. It then works without the internet";
 
 fn strong(ui: &mut egui::Ui, text: String) -> egui::Response {
     ui.add(egui::Button::new(RichText::new(text).color(theme::ON_INK)).fill(theme::ON))
@@ -559,7 +559,7 @@ fn window(job: &mut Job, ctx: &egui::Context) {
     egui::Modal::new(egui::Id::unique("roto_progress")).frame(frame).show(ctx, |ui| {
         ui.set_width(320.0);
         let loading = job.watch.loading.load(Ordering::Acquire);
-        let title = if loading { "Getting the AI model" } else if all == 1 { "Fitting the outline" } else { "Tracking the subject" };
+        let title = if loading { "Getting Halos Encore" } else if all == 1 { "Fitting the outline" } else { "Tracking the subject" };
         ui.label(RichText::new(title).size(16.0).strong());
         ui.add_space(10.0);
         let share = job.work.progress.get() as f32;
@@ -567,7 +567,7 @@ fn window(job: &mut Job, ctx: &egui::Context) {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             let dim = |s: String| RichText::new(s).font(FontId::proportional(12.0)).color(theme::TEXT_DIM);
-            ui.label(dim(if loading { "Only this once".into() } else if done == 0 { "Starting…".into() } else { format!("Frame {done} of {all}") }));
+            ui.label(dim(if loading { "Only this once".into() } else if done == 0 { halos_encore::waiting().unwrap_or_else(|| "Starting…".into()) } else { format!("Frame {done} of {all}") }));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // A guess after only a few frames would jump about.
                 if let Some((t, n)) = job.first.filter(|(_, n)| done >= n + 4) {

@@ -15,6 +15,7 @@
 use egui::{Align, Align2, Color32, CornerRadius, CursorIcon, FontId, Layout, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 use egui_phosphor::regular as icon;
 use halos_core::drawing::{DrawState, SmoothingKind};
+use halos_core::paint::Press;
 use halos_core::{BrushKind, Clip, ClipSource, DrawTool, Drawing, Edit, FrameRate, Id, LayerBlend, LayerItem, MediaKind, PlayMode, SeqKind, TrackKind};
 
 use crate::app::Editor;
@@ -97,10 +98,11 @@ pub fn show(ui: &mut egui::Ui, ed: &mut Editor) {
     super::photo::busy_note(&ui.painter_at(canvas), canvas, &paint);
     // How far up the Tray is: 0 hidden below the canvas, 1 out.
     let tray = spring(ui, egui::Id::unique("anim_tray_shown"), if ed.project.view.draw.tray_open { 1.0 } else { 0.0 });
-    if tray > 0.001 {
-        tool_bar(ui, ed, &mut paint, canvas, tray);
+    let press = if tray > 0.001 { tool_bar(ui, ed, &mut paint, canvas, tray) } else { None };
+    let over = anim_tasks::options(ui, ed, &mut paint, canvas, tray);
+    if let Some(button) = press {
+        press_panel(ui, ed, canvas, button, over);
     }
-    anim_tasks::options(ui, ed, &mut paint, canvas, tray);
     side_bar(ui, ed, &mut paint, canvas);
     anim_tasks::top_bar(ui, ed, &mut paint, canvas);
     match side {
@@ -374,7 +376,8 @@ pub(super) fn upright(ui: &mut egui::Ui, s: egui::Slider<'_>) -> egui::Response 
     ui.put(Rect::from_center_size(r.center(), vec2(thick, long)), s)
 }
 
-/// The canvas's left edge, for tools with a brush: its size and opacity, upright.
+/// The canvas's left edge, for tools with a brush: its size, opacity and (when it has a
+/// plain one) how sharp its edge is, upright.
 fn side_bar(ui: &mut egui::Ui, ed: &mut Editor, paint: &mut Paint, canvas: Rect) {
     let tool = ed.project.view.draw.tool;
     let brushy = matches!(tool, DrawTool::Brush | DrawTool::Eraser | DrawTool::Blur | DrawTool::Smudge | DrawTool::Clone | DrawTool::Liquify | DrawTool::Shape | DrawTool::Heal | DrawTool::Touch | DrawTool::Pen);
@@ -383,11 +386,12 @@ fn side_bar(ui: &mut egui::Ui, ed: &mut Editor, paint: &mut Paint, canvas: Rect)
         return;
     }
     let pos = pos2(canvas.left() + 12.0, canvas.center().y + 24.0);
-    let mut sizing = false;
+    let edge = if pixels { None } else { ed.project.view.draw.edge_made(tool, &ed.brushes) };
+    let (mut sizing, mut edged) = (false, false);
     egui::Area::new(egui::Id::unique("anim_brush_sliders")).order(egui::Order::Middle).pivot(Align2::LEFT_CENTER).fixed_pos(pos).show(ui.ctx(), |ui| {
         bar_frame().inner_margin(egui::Margin::symmetric(4, 8)).show(ui, |ui| {
             // Shorter on a small window, so the bar at the top left stays clear.
-            ui.spacing_mut().slider_width = ((canvas.height() - 330.0) / 2.0).clamp(44.0, 130.0);
+            ui.spacing_mut().slider_width = if edge.is_some() { ((canvas.height() - 352.0) / 3.0).clamp(40.0, 104.0) } else { ((canvas.height() - 330.0) / 2.0).clamp(44.0, 130.0) };
             ui.spacing_mut().item_spacing = vec2(0.0, 3.0);
             ui.set_width(32.0);
             ui.vertical_centered(|ui| {
@@ -407,9 +411,24 @@ fn side_bar(ui: &mut egui::Ui, ed: &mut Editor, paint: &mut Paint, canvas: Rect)
                 let (v, name) = if tool == DrawTool::Liquify { (&mut paint.opt.strength, "Strength") } else { (&mut d.opacity, if tool == DrawTool::Touch { "Strength" } else { "Opacity" }) };
                 upright(ui, egui::Slider::new(v, 1.0..=100.0).vertical().show_value(false)).on_hover_text(format!("{name} {v:.0}%"));
                 ui.label(RichText::new(format!("{v:.0}%")).size(10.5).color(theme::TEXT_DIM));
+                let Some(made) = edge else { return };
+                ui.add_space(6.0);
+                let key = d.pressure_key(tool);
+                let mut v = ed.brushes.edge(&key).unwrap_or(made);
+                let r = upright(ui, egui::Slider::new(&mut v, 0..=100).vertical().show_value(false));
+                if r.changed() {
+                    ed.brushes.set_edge(&key, (v != made).then_some(v));
+                }
+                edged = r.drag_stopped() || (r.changed() && !r.dragged());
+                let held = r.dragged();
+                r.on_hover_text(if v == made { format!("Edge {v}%: soft to sharp") } else { format!("Edge {v}%: soft to sharp (made with {made}%)") });
+                ui.label(RichText::new(if held { format!("{v}%") } else { "Edge".into() }).size(10.5).color(theme::TEXT_DIM));
             });
         });
     });
+    if edged {
+        save_brushes(ed);
+    }
     if sizing {
         // The brush at its real size while it's being changed.
         let d = &ed.project.view.draw;
@@ -463,7 +482,9 @@ const IMAGE_TOOLS: [Option<(DrawTool, &str, &str)>; 11] = [
 pub(super) const TRAY_GAP: f32 = 2.0;
 
 /// The Tray, `up` of the way out of the canvas's bottom edge (0 hidden, 1 in place).
-fn tool_bar(ui: &mut egui::Ui, ed: &mut Editor, paint: &mut Paint, canvas: Rect, up: f32) {
+/// Returns the pressure settings' button while they're open.
+fn tool_bar(ui: &mut egui::Ui, ed: &mut Editor, paint: &mut Paint, canvas: Rect, up: f32) -> Option<Rect> {
+    let mut press = None;
     // The Tray stays centered on the canvas. The menu's options spring out of it, so the
     // bar grows at both ends with a small bounce, and folds back the same way.
     let more_id = egui::Id::unique("anim_tray_more");
@@ -530,6 +551,7 @@ fn tool_bar(ui: &mut egui::Ui, ed: &mut Editor, paint: &mut Paint, canvas: Rect,
                         divider(&mut opts);
                     }
                     pressure_option(&mut opts, ed);
+                    press = press_button(&mut opts, ed).filter(|_| more && up > 0.99);
                     divider(&mut opts);
                     super::background::background_option(&mut opts, ed);
                     opts.add_space(2.0);
@@ -543,6 +565,7 @@ fn tool_bar(ui: &mut egui::Ui, ed: &mut Editor, paint: &mut Paint, canvas: Rect,
             });
         });
     });
+    press
 }
 
 /// The Tray's menu button: four little squares in a window-pane grid, lit while the
@@ -655,15 +678,9 @@ fn smoothing_option(ui: &mut egui::Ui, d: &mut DrawState) {
 /// light touch is thin or pale; off, every touch is a full one.
 fn pressure_option(ui: &mut egui::Ui, ed: &mut Editor) {
     let pixels = image::is_pixels(ed);
-    let d = &ed.project.view.draw;
-    let on = if pixels { d.pixel.pressure } else { d.pressure_felt(d.tool, &ed.brushes) };
-    let key = d.pressure_key(d.tool);
-    let name = match (key.strip_prefix("tool:"), &d.custom) {
-        _ if pixels => "the pixel pen".into(),
-        (Some(tool), _) => format!("the {tool} tool"),
-        (None, Some(c)) => c.clone(),
-        (None, None) => d.brush.label().to_string(),
-    };
+    let on = pressure_is_on(ed);
+    let key = ed.project.view.draw.pressure_key(ed.project.view.draw.tool);
+    let name = pressure_name(ed);
     let r = round_button(ui, "", on);
     // A stroke that swells while pressure is on, and an even one while it's off.
     let c = r.rect.center();
@@ -676,14 +693,157 @@ fn pressure_option(ui: &mut egui::Ui, ed: &mut Editor) {
     }
     let tip = format!("Pen pressure for {name}: {}", if on { "on" } else { "off" });
     if r.on_hover_text(tip).clicked() {
+        // Turned on, its settings come along.
+        ui.data_mut(|d| d.insert_temp(press_open_id(), !on));
         if pixels {
             ed.project.view.draw.pixel.pressure = !on;
             return;
         }
         ed.brushes.set_pressure(&key, Some(!on));
-        if let Err(e) = ed.brushes.save() {
-            ed.status = e;
+        save_brushes(ed);
+    }
+}
+
+fn save_brushes(ed: &mut Editor) {
+    if let Err(e) = ed.brushes.save() {
+        ed.status = e;
+    }
+}
+
+/// The brush in use (or the eraser, blur…) answers to pen pressure.
+fn pressure_is_on(ed: &Editor) -> bool {
+    let d = &ed.project.view.draw;
+    if image::is_pixels(ed) { d.pixel.pressure } else { d.pressure_felt(d.tool, &ed.brushes) }
+}
+
+/// What the pen pressure setting in the Tray is for.
+fn pressure_name(ed: &Editor) -> String {
+    let d = &ed.project.view.draw;
+    match (d.pressure_key(d.tool).strip_prefix("tool:"), &d.custom) {
+        _ if image::is_pixels(ed) => "the pixel pen".into(),
+        (Some(tool), _) => format!("the {tool} tool"),
+        (None, Some(c)) => c.clone(),
+        (None, None) => d.brush.label().to_string(),
+    }
+}
+
+/// Where the three pressure sliders stand for the brush in use.
+fn press_now(ed: &Editor) -> Press {
+    let d = &ed.project.view.draw;
+    if image::is_pixels(ed) { d.pixel.press } else { d.press(d.tool, &ed.brushes) }
+}
+
+/// Whether the pressure settings are open.
+pub(super) fn press_open_id() -> egui::Id {
+    egui::Id::unique("anim_press_open")
+}
+
+/// Opens the pressure settings: three lines with a knob each, standing where the sliders
+/// do. Dim while pressure is off. Returns where the button is while they're open.
+fn press_button(ui: &mut egui::Ui, ed: &Editor) -> Option<Rect> {
+    let on = pressure_is_on(ed);
+    let mut open = on && ui.data(|d| d.get_temp(press_open_id()).unwrap_or(false));
+    let (r, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), if on { Sense::click() } else { Sense::hover() });
+    let fill = if open {
+        theme::ACCENT_SOFT
+    } else if on && resp.hovered() {
+        theme::WIDGET_HOVER
+    } else {
+        Color32::TRANSPARENT
+    };
+    let (p, c) = (ui.painter(), r.center());
+    p.circle_filled(c, 15.0, fill);
+    let color = if open { Color32::WHITE } else if on { theme::TEXT } else { theme::TEXT_DIM.gamma_multiply(0.5) };
+    let s = press_now(ed);
+    for (i, v) in [s.sensitivity, s.size, s.opacity].into_iter().enumerate() {
+        let y = c.y + (i as f32 - 1.0) * 5.5;
+        let x = c.x - 6.0 + 12.0 * v as f32 / 100.0;
+        // The line stops short of its knob, so the knob stands out.
+        for (a, b) in [(c.x - 8.5, x - 3.2), (x + 3.2, c.x + 8.5)] {
+            if b > a {
+                p.line_segment([pos2(a, y), pos2(b, y)], Stroke::new(1.3, color));
+            }
         }
+        p.circle_filled(pos2(x, y), 2.2, color);
+    }
+    if resp.clicked() {
+        open = !open;
+        ui.data_mut(|d| d.insert_temp(press_open_id(), open));
+    }
+    resp.on_hover_text(if on { "Pressure settings" } else { "Turn pen pressure on to set it" });
+    open.then_some(r)
+}
+
+/// The pressure settings over their `button`: three lines with a knob on each. They stay
+/// open while drawing, to try them out. `over`: the tool's own options, kept clear.
+fn press_panel(ui: &mut egui::Ui, ed: &mut Editor, canvas: Rect, button: Rect, over: Option<Rect>) {
+    const WIDE: f32 = 236.0;
+    let x = button.center().x;
+    let bottom = over.filter(|o| o.right() > x - WIDE / 2.0 - 16.0).map_or(button.top() - 14.0, |o| o.top() - 8.0);
+    let pixels = image::is_pixels(ed);
+    let d = &ed.project.view.draw;
+    let key = d.pressure_key(d.tool);
+    // A vector line has one opacity all along.
+    let vector = !pixels && d.brush.is_vector() && !key.starts_with("tool:");
+    let was = press_now(ed);
+    let (mut s, mut done, mut reset) = (was, false, false);
+    egui::Area::new(egui::Id::unique("anim_press")).order(egui::Order::Middle).pivot(Align2::CENTER_BOTTOM).fixed_pos(pos2(x, bottom)).constrain_to(canvas).show(ui.ctx(), |ui| {
+        bar_frame().inner_margin(egui::Margin::symmetric(14, 10)).corner_radius(CornerRadius::same(14)).show(ui, |ui| {
+            ui.set_width(WIDE - 28.0);
+            ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
+            ui.horizontal(|ui| {
+                let mut name = pressure_name(ed);
+                if let Some(first) = name.get(..1) {
+                    name = first.to_uppercase() + &name[1..];
+                }
+                ui.add(egui::Label::new(RichText::new(name).size(12.5).color(theme::TEXT)).truncate());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let b = egui::Button::new(RichText::new("Reset").size(11.5).color(theme::TEXT_DIM)).frame(false);
+                    reset = ui.add(b).on_hover_text("Back to how the brush was made").clicked();
+                });
+            });
+            let rows: [(&str, &mut u8, &str); 3] = [
+                ("Sensitivity", &mut s.sensitivity, "How light a touch is enough. Lower: press harder"),
+                ("Size", &mut s.size, if pixels { "How much a light touch shrinks the tip (or thins the pattern)" } else { "How much thinner a light touch is" }),
+                ("Opacity", &mut s.opacity, if vector { "A vector line has one opacity all along" } else { "How much paler a light touch is" }),
+            ];
+            for (i, (label, v, tip)) in rows.into_iter().enumerate() {
+                ui.add_enabled_ui(!(vector && i == 2), |ui| {
+                    ui.horizontal(|ui| {
+                        let (r, name) = ui.allocate_exact_size(vec2(64.0, 20.0), Sense::hover());
+                        let dim = if ui.is_enabled() { theme::TEXT_DIM } else { theme::TEXT_DIM.gamma_multiply(0.5) };
+                        ui.painter().text(r.left_center(), Align2::LEFT_CENTER, label, FontId::proportional(12.0), dim);
+                        name.on_hover_text(tip);
+                        ui.spacing_mut().slider_width = 98.0;
+                        let line = ui.add(egui::Slider::new(v, 0..=100).show_value(false).handle_shape(egui::style::HandleShape::Circle));
+                        done |= line.drag_stopped() || (line.changed() && !line.dragged());
+                        line.on_hover_text(tip).on_disabled_hover_text(tip);
+                        let (r, _) = ui.allocate_exact_size(vec2(32.0, 20.0), Sense::hover());
+                        ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, format!("{v}%"), FontId::proportional(11.5), dim);
+                    });
+                });
+            }
+        });
+    });
+    if reset {
+        if pixels {
+            ed.project.view.draw.pixel.press = Press::default();
+        } else {
+            ed.brushes.press.remove(&key.trim().to_lowercase());
+            ed.brushes.set_pressure(&key, Some(true));
+            save_brushes(ed);
+        }
+        return;
+    }
+    if s != was {
+        if pixels {
+            ed.project.view.draw.pixel.press = s;
+        } else {
+            ed.brushes.set_press(&key, s);
+        }
+    }
+    if done && !pixels {
+        save_brushes(ed);
     }
 }
 

@@ -36,5 +36,7 @@ for example `python scripts/halos.py get_project` or `python scripts/halos.py sn
 - The picture-tool strip (Select, Pen, Shape, Text) is called **the Tray**.
 - V1 is the top video track and the top layer.
 - Ask before committing to git. rustfmt isn't installed.
+- Every push with new features gets the next version: `python installer/version.py` (it also
+  changes the number on the README's download button), then a tag and a release with it.
 - Close `halos.exe` before a release build. Don't drive the app while the owner is
   using it, unless they ask you to.

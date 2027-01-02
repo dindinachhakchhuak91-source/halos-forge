@@ -373,7 +373,7 @@ fn draw_path(h: &mut dyn Host, args: &Value) -> Result<Value, String> {
             st = st.for_mask(DrawTool::Pen).0;
         }
         let custom = st.custom_brush(DrawTool::Pen, h.brushes()).cloned();
-        let stroke = Stroke::new(st.brush_spec(DrawTool::Pen).expect("it paints"), &r, w, ht).with_brush(custom.as_ref()).with_limit(limit).with_pressure(st.pressure(DrawTool::Pen, h.brushes())).with_copies(copies);
+        let stroke = Stroke::new(st.brush_spec(DrawTool::Pen).expect("it paints"), &r, w, ht).with_brush(custom.as_ref()).with_limit(limit).with_pressure(st.pressure(DrawTool::Pen, h.brushes())).with_edge(st.edge(DrawTool::Pen, h.brushes())).with_copies(copies);
         pen::outlined(&mut r, stroke, &path);
         if masked.is_some() && st.mask_show {
             r = photo::shown_by_white(&r);
@@ -410,11 +410,11 @@ fn draw_shape(h: &mut dyn Host, args: &Value) -> Result<Value, String> {
         st = st.for_mask(DrawTool::Shape).0;
     }
     let custom = st.custom_brush(DrawTool::Shape, h.brushes()).cloned();
-    let pressure = st.pressure(DrawTool::Shape, h.brushes());
+    let (pressure, edge) = (st.pressure(DrawTool::Shape, h.brushes()), st.edge(DrawTool::Shape, h.brushes()));
     let f = &d.frames[fi];
     let mut r = f.cel(layer).cloned().unwrap_or_default();
     let spec = st.brush_spec(DrawTool::Shape).expect("shapes are painted");
-    let mut stroke = Stroke::new(spec, &r, w, ht).with_brush(custom.as_ref()).with_limit(st.limit(&d, fi, layer, w, ht)).with_pixels(st.pixel_pen(&d, DrawTool::Shape)).with_pressure(pressure).with_copies(d.guides.copies(w, ht));
+    let mut stroke = Stroke::new(spec, &r, w, ht).with_brush(custom.as_ref()).with_limit(st.limit(&d, fi, layer, w, ht)).with_pixels(st.pixel_pen(&d, DrawTool::Shape)).with_pressure(pressure).with_edge(edge).with_copies(d.guides.copies(w, ht));
     pixel::figure(&mut stroke, &mut r, kind, from, to, flag(args, "filled"));
     if masked.is_some() && st.mask_show {
         r = halos_core::photo::shown_by_white(&r);

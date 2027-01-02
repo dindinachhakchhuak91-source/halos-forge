@@ -14,6 +14,8 @@ halos-media = { path = "../halos-media" }
 halos-effects = { path = "../halos-effects" }
 halos-normals = { path = "../halos-normals" }
 halos-roto = { path = "../halos-roto" }
+halos-encore = { path = "../halos-encore" }
+halos-voice = { path = "../halos-voice" }
 halos-audio = { path = "../halos-audio" }
 halos-export = { path = "../halos-export" }
 serde = { version = "1", features = ["derive"] }

@@ -752,6 +752,7 @@ pub struct HalosApp {
     keymap: Keymap,
     shortcuts_window: ShortcutsWindow,
     pub(crate) connect_window: crate::connect::ConnectWindow,
+    pub(crate) encore_window: crate::encore::EncoreWindow,
     /// Whether the window was last told to be fullscreen (follows `ed.fullscreen`).
     window_fullscreen: bool,
     new_dialog: crate::new_project::NewProjectDialog,
@@ -850,6 +851,7 @@ impl HalosApp {
             keymap: Keymap::load(),
             shortcuts_window: ShortcutsWindow::default(),
             connect_window: Default::default(),
+            encore_window: Default::default(),
             window_fullscreen: false,
             new_dialog,
             startup_window,
@@ -1338,6 +1340,9 @@ impl HalosApp {
             item(ui, &mut fire, Action::RazorTool, true);
             item(ui, &mut fire, Action::ToggleSnapping, true);
         });
+        if ui.button("Encore").on_hover_text("The AI models in Halos").clicked() {
+            self.encore_window.open();
+        }
         if ui.button("MCP").on_hover_text("Let Claude, Codex, Cursor and others edit in Halos").clicked() {
             self.connect_window.open();
         }
@@ -1652,6 +1657,7 @@ impl eframe::App for HalosApp {
         self.status_bar(ui);
         self.shortcuts_window.show(&ctx, &mut self.keymap);
         self.connect_window.show(&ctx);
+        self.encore_window.show(&ctx);
         self.new_project_dialog(&ctx);
         panels::brush_editor::show(&ctx, &mut self.ed);
 

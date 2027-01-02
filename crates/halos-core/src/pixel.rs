@@ -77,8 +77,9 @@ pub struct PixelPen {
     pub shade: f32,
     /// How much of the pattern Dither covers, percent.
     pub density: f32,
-    /// Pen pressure changes the size (with Dither: the density).
+    /// Pen pressure changes the size (with Dither: the density) and opacity, as `press` says.
     pub pressure: bool,
+    pub press: crate::paint::Press,
     /// Tile mode: what leaves one side comes in at the other, for seamless patterns.
     pub tile: bool,
     /// The Fill tool's options on a pixel canvas.
@@ -87,7 +88,7 @@ pub struct PixelPen {
 
 impl Default for PixelPen {
     fn default() -> Self {
-        PixelPen { size: 1, round: false, perfect: true, ink: Ink::Paint, shade: 12.0, density: 50.0, pressure: true, tile: false, fill: FillOptions { tolerance: 0.0, ..FillOptions::default() } }
+        PixelPen { size: 1, round: false, perfect: true, ink: Ink::Paint, shade: 12.0, density: 50.0, pressure: true, press: Default::default(), tile: false, fill: FillOptions { tolerance: 0.0, ..FillOptions::default() } }
     }
 }
 
@@ -99,7 +100,7 @@ impl PixelPen {
     /// Side of the tip at `pressure` (0..1).
     pub fn size_at(&self, pressure: f32) -> u32 {
         let s = self.size.clamp(1, PEN_MAX);
-        if self.pressure && self.ink != Ink::Dither { ((s as f32 * pressure).round() as u32).clamp(1, s) } else { s }
+        if self.pressure && self.ink != Ink::Dither { ((s as f32 * self.press.size_at(pressure)).round() as u32).clamp(1, s) } else { s }
     }
 }
 
@@ -206,7 +207,7 @@ fn stamp(s: &mut Stroke, t: &mut Trail, out: &mut Raster, at: [i32; 2], size: u3
                     continue;
                 }
                 if t.pen.ink == Ink::Dither && s.spec.op == PaintOp::Paint {
-                    let d = t.pen.density / 100.0 * if t.pen.pressure { pressure } else { 1.0 };
+                    let d = t.pen.density / 100.0 * if t.pen.pressure { t.pen.press.size_at(pressure) } else { 1.0 };
                     if d <= bayer(x, y) {
                         continue;
                     }
@@ -214,7 +215,7 @@ fn stamp(s: &mut Stroke, t: &mut Trail, out: &mut Raster, at: [i32; 2], size: u3
                 let n = t.count.entry((x, y)).or_insert(0);
                 *n += 1;
                 if *n == 1 {
-                    let v = inked(s, &t.pen, x, y);
+                    let v = inked(s, &t.pen, x, y, pressure);
                     put(s, out, (x, y), v);
                 }
                 touched.push((x, y));
@@ -224,10 +225,10 @@ fn stamp(s: &mut Stroke, t: &mut Trail, out: &mut Raster, at: [i32; 2], size: u3
     touched
 }
 
-/// What the pen makes of the pixel at (x, y).
-fn inked(s: &Stroke, pen: &PixelPen, x: i32, y: i32) -> [u8; 4] {
+/// What the pen makes of the pixel at (x, y), pressed by `pressure`.
+fn inked(s: &Stroke, pen: &PixelPen, x: i32, y: i32, pressure: f32) -> [u8; 4] {
     let o = s.base.pixel(x, y);
-    let k = s.spec.opacity.clamp(0.0, 1.0);
+    let k = s.spec.opacity.clamp(0.0, 1.0) * if pen.pressure { pen.press.opacity_at(pressure) } else { 1.0 };
     let n = match s.spec.op {
         PaintOp::Erase => o.map(|v| (v as f32 * (1.0 - k)).round() as u8),
         PaintOp::Clone => match &s.source {

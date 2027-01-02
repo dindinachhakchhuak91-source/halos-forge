@@ -5,6 +5,7 @@ mod app;
 mod autosave;
 mod compositor;
 mod connect;
+mod encore;
 mod editing;
 mod export;
 mod gpu;
@@ -34,6 +35,11 @@ fn main() -> eframe::Result {
     // Or to follow an outline through a clip, for the Rotoscope.
     if what.as_deref() == Some(halos_roto::FOLLOW) {
         halos_roto::answer(&args.next().unwrap_or_default());
+        return Ok(());
+    }
+    // Or to give recordings another voice, for the Advance Voice Changer.
+    if what.as_deref() == Some(halos_voice::CHANGE) {
+        halos_voice::answer(&args.next().unwrap_or_default());
         return Ok(());
     }
     if what.is_some_and(|a| a == halos_normals::MAKE) {

@@ -83,10 +83,15 @@ pub(crate) fn tool_options(h: &mut dyn Host, args: &Value) -> Result<(), String>
         st.lasso = LassoKind::ALL.into_iter().find(|k| k.label().eq_ignore_ascii_case(v)).ok_or("`lasso` is freehand, rectangle, ellipse or automatic")?;
     }
     let p = &mut st.pixel;
-    for (key, slot) in [("round_tip", &mut p.round), ("pixel_perfect", &mut p.perfect), ("pixel_pressure", &mut p.pressure), ("tile", &mut p.tile), ("shape_filled", &mut st.figure_filled), ("gradient_radial", &mut st.radial)] {
+    for (key, slot) in [("round_tip", &mut p.round), ("pixel_perfect", &mut p.perfect), ("tile", &mut p.tile), ("shape_filled", &mut st.figure_filled), ("gradient_radial", &mut st.radial)] {
         if let Some(v) = get(args, key) {
             *slot = v.as_bool().ok_or_else(|| format!("`{key}` is true or false"))?;
         }
+    }
+    match get(args, "pixel_pressure") {
+        None => {}
+        Some(Value::Bool(on)) => p.pressure = *on,
+        Some(v) => (p.press, p.pressure) = (crate::tools::press_arg(v, p.press).map_err(|e| format!("`pixel_pressure` {e}"))?, true),
     }
     if let Some(v) = f32_arg(args, "pixel_size") {
         p.size = pixel_size(v, "pixel_size")?;
@@ -124,7 +129,7 @@ pub(crate) fn ink_named(s: &str) -> Result<halos_core::pixel::Ink, String> {
 
 pub(crate) fn options_json(st: &DrawState) -> Value {
     let p = &st.pixel;
-    json!({ "pixel": { "size": p.size, "ink": p.ink.name(), "round_tip": p.round, "pixel_perfect": p.perfect, "shade": p.shade, "density": p.density, "pressure": p.pressure, "tile": p.tile }, "shape": st.figure.name(), "shape_filled": st.figure_filled, "gradient_radial": st.radial, "gradient_to": st.gradient_to, "quick_shape": st.quick_shape, "textured_eraser": st.textured_eraser, "frame_bar": st.frames_open, "tray": st.tray_open, "colors_card": st.colors_open, "fill_tolerance": st.fill.tolerance, "fill_gap": st.fill.gap, "fill_all_layers": st.fill.all_layers, "liquify_mode": st.liquify.name(), "lasso": st.lasso.label().to_lowercase(), "touch": st.touch.name(), "on_mask": st.on_mask, "mask_show": st.mask_show })
+    json!({ "pixel": { "size": p.size, "ink": p.ink.name(), "round_tip": p.round, "pixel_perfect": p.perfect, "shade": p.shade, "density": p.density, "pressure": p.pressure, "pressure_settings": p.press, "tile": p.tile }, "shape": st.figure.name(), "shape_filled": st.figure_filled, "gradient_radial": st.radial, "gradient_to": st.gradient_to, "quick_shape": st.quick_shape, "textured_eraser": st.textured_eraser, "frame_bar": st.frames_open, "tray": st.tray_open, "colors_card": st.colors_open, "fill_tolerance": st.fill.tolerance, "fill_gap": st.fill.gap, "fill_all_layers": st.fill.all_layers, "liquify_mode": st.liquify.name(), "lasso": st.lasso.label().to_lowercase(), "touch": st.touch.name(), "on_mask": st.on_mask, "mask_show": st.mask_show })
 }
 
 pub(crate) fn guide_json(d: &Drawing) -> Value {

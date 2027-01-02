@@ -646,6 +646,80 @@ pub enum Pressure {
     On,
     /// It doesn't: every touch counts as full pressure.
     Off,
+    /// It does, as set by hand.
+    Set(Press),
+}
+
+/// How pressing the pen changes a brush: the three sliders behind the Tray's pressure
+/// button. Whole percents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Press {
+    /// How light a touch is enough: 50 is as the pen says, 100 gets strong right away, 0
+    /// needs a hard press.
+    pub sensitivity: u8,
+    /// How much thinner the lightest touch is: 0 not at all, 100 down to nothing.
+    pub size: u8,
+    /// How much paler the lightest touch is: 0 not at all, 100 see-through.
+    pub opacity: u8,
+}
+
+impl Default for Press {
+    fn default() -> Self {
+        Press { sensitivity: 50, size: 100, opacity: 0 }
+    }
+}
+
+impl Press {
+    /// The pressure a touch of `p` counts as.
+    pub fn curve(self, p: f32) -> f32 {
+        let p = clean_pressure(p);
+        if self.sensitivity == 50 { p } else { p.powf(2f32.powf((50.0 - self.sensitivity.min(100) as f32) / 25.0)) }
+    }
+
+    /// Part of the full size (and of the full opacity) left at no pressure.
+    fn least(percent: u8) -> f32 {
+        1.0 - percent.min(100) as f32 / 100.0
+    }
+
+    /// Part of the full size a touch of `p` (as the pen says) paints with.
+    pub fn size_at(self, p: f32) -> f32 {
+        lerp((Self::least(self.size), 1.0), self.curve(p))
+    }
+
+    /// Part of the full opacity a touch of `p` (as the pen says) paints with.
+    pub fn opacity_at(self, p: f32) -> f32 {
+        lerp((Self::least(self.opacity), 1.0), self.curve(p))
+    }
+
+    /// `f` changes with pressure as set here.
+    fn put_on(self, f: &mut Feel) {
+        f.size.0 = f.size.1 * Self::least(self.size);
+        f.alpha.0 = f.alpha.1 * Self::least(self.opacity);
+    }
+
+    /// What the sliders stand at for `f`.
+    fn of(f: &Feel) -> Press {
+        let less = |r: (f32, f32)| ((1.0 - r.0 / r.1.max(1e-3)) * 100.0).round().clamp(0.0, 100.0) as u8;
+        Press { sensitivity: 50, size: less(f.size), opacity: less(f.alpha) }
+    }
+}
+
+/// Evens out the pen's pressure as it comes in. Tablets report it in jumps, which show as
+/// lumps along a line; it lets go faster than it presses, so lines still taper.
+#[derive(Debug, Clone, Default)]
+pub struct EvenPressure(Option<f32>);
+
+impl EvenPressure {
+    pub fn next(&mut self, p: f32) -> f32 {
+        let p = clean_pressure(p);
+        let v = match self.0 {
+            None => p,
+            Some(was) => was + (p - was) * if p < was { 0.7 } else { 0.45 },
+        };
+        self.0 = Some(v);
+        v
+    }
 }
 
 impl Pressure {
@@ -657,16 +731,35 @@ impl Pressure {
         }
     }
 
-    /// The pressure a touch of `p` counts as. Every pen point goes through this first;
-    /// the stroke itself is told with [`Stroke::with_pressure`].
-    pub fn force(self, p: f32) -> f32 {
-        if self == Pressure::Off { 1.0 } else { p }
+    /// The pressure a touch of `p` counts as for `spec`'s brush. Every pen point goes
+    /// through this first; the stroke itself is told with [`Stroke::with_pressure`].
+    pub fn force(self, spec: &BrushSpec, p: f32) -> f32 {
+        match self {
+            Pressure::Off => 1.0,
+            Pressure::Own | Pressure::On => p,
+            // A vector line keeps only its points, so its thinnest goes into their pressure.
+            Pressure::Set(s) if spec.kind.is_vector() && spec.op == PaintOp::Paint => {
+                let least = feel(spec.kind, spec.op).size.0;
+                ((s.size_at(p) - least) / (1.0 - least)).clamp(0.0, 1.0)
+            }
+            Pressure::Set(s) => s.curve(p),
+        }
+    }
+
+    /// Where the three sliders stand for `custom` (or the built-in brush).
+    pub fn press(self, kind: BrushKind, op: PaintOp, custom: Option<&crate::CustomBrush>) -> Press {
+        if let Pressure::Set(s) = self {
+            return s;
+        }
+        let mut f = custom.map_or_else(|| feel(kind, op), custom_feel);
+        f.press(self);
+        Press::of(&f)
     }
 
     /// `custom` (or the built-in brush) changes clearly with pressure when it's set to this.
     pub fn felt(self, kind: BrushKind, op: PaintOp, custom: Option<&crate::CustomBrush>) -> bool {
         match self {
-            Pressure::On => true,
+            Pressure::On | Pressure::Set(_) => true,
             Pressure::Off => false,
             Pressure::Own => custom.map_or_else(|| feel(kind, op), custom_feel).reacts(),
         }
@@ -675,6 +768,16 @@ impl Pressure {
 
 /// Size at no pressure of a brush that hardly reacts by itself, once pressure is turned on.
 const PRESSED_SIZE: f32 = 0.2;
+
+/// Thinnest radius of a dab, px. Under half a pixel a line gets paler instead of thinner.
+const THINNEST: f32 = 0.1;
+
+/// How sharp (percent: 0 soft, 100 sharp) the edge of `custom` or the built-in brush is as
+/// it was made; `None` when its edge isn't a plain round one (bristles, a tip picture…).
+pub fn edge_made(kind: BrushKind, op: PaintOp, custom: Option<&crate::CustomBrush>) -> Option<u8> {
+    let f = custom.map_or_else(|| feel(kind, op), custom_feel);
+    (f.edged() && !(kind.is_vector() && op == PaintOp::Paint)).then(|| (f.hardness * 100.0).round().clamp(0.0, 100.0) as u8)
+}
 
 /// How a brush's marks are textured.
 #[derive(Clone, Copy)]
@@ -719,8 +822,9 @@ struct Feel {
     /// at this rate.
     build: Option<f32>,
     texture: Texture,
-    /// A picture stamped instead of a round dab (a brush of the user's own).
-    tip: Option<std::sync::Arc<crate::BrushTip>>,
+    /// A picture stamped instead of a round dab (a brush of the user's own), and smaller
+    /// copies of it (see [`shrunk`]).
+    tip: Option<std::sync::Arc<Vec<crate::BrushTip>>>,
     /// The tip turns with the stroke.
     follow: bool,
     /// Random turn of the tip per dab, 0..1 of a full turn.
@@ -732,6 +836,33 @@ impl Feel {
     fn reacts(&self) -> bool {
         self.size.0 <= self.size.1 * 0.6 || self.alpha.0 <= self.alpha.1 * 0.5
     }
+
+    /// Answers to pressure as `p` says.
+    fn press(&mut self, p: Pressure) {
+        match p {
+            Pressure::On if !self.reacts() => self.size.0 = self.size.1 * PRESSED_SIZE,
+            Pressure::Set(s) => s.put_on(self),
+            _ => {}
+        }
+    }
+
+    /// A round dab whose edge can be softer or sharper.
+    fn edged(&self) -> bool {
+        self.tip.is_none() && matches!(self.texture, Texture::Plain | Texture::Wax)
+    }
+}
+
+/// `tip` and ever smaller copies of it (half, a quarter…), for brushes smaller than the
+/// picture: one shrunk a lot at once comes out jagged.
+fn shrunk(tip: &crate::BrushTip) -> Vec<crate::BrushTip> {
+    let mut all = vec![tip.clone()];
+    while let Some(t) = all.last().filter(|t| t.size >= 16 && t.size % 2 == 0) {
+        let n = t.size / 2;
+        let at = |x: u32, y: u32| t.alpha[(y * t.size + x) as usize] as u32;
+        let alpha = (0..n * n).map(|i| (i % n * 2, i / n * 2)).map(|(x, y)| ((at(x, y) + at(x + 1, y) + at(x, y + 1) + at(x + 1, y + 1) + 2) / 4) as u8).collect();
+        all.push(crate::BrushTip { size: n, alpha });
+    }
+    all
 }
 
 /// The settings a brush starts from.
@@ -767,7 +898,7 @@ fn custom_feel(custom: &crate::CustomBrush) -> Feel {
         grain: custom.grain,
         scatter: custom.scatter,
         build: custom.build.then_some(base.build.unwrap_or(0.6)),
-        tip: custom.tip.clone(),
+        tip: custom.tip.as_ref().map(|t| std::sync::Arc::new(shrunk(t))),
         follow: custom.follow,
         spin: custom.spin.clamp(0.0, 1.0),
         ..base
@@ -776,7 +907,7 @@ fn custom_feel(custom: &crate::CustomBrush) -> Feel {
 
 fn feel(kind: BrushKind, op: PaintOp) -> Feel {
     match op {
-        PaintOp::Erase => return Feel { size: (0.5, 1.0), hardness: 0.85, spacing: 0.08, ..PLAIN },
+        PaintOp::Erase => return Feel { size: (0.5, 1.0), hardness: 1.0, spacing: 0.08, ..PLAIN },
         PaintOp::Blur => return Feel { size: (0.6, 1.0), alpha: (0.3, 0.6), hardness: 0.2, spacing: 0.2, ..PLAIN },
         PaintOp::Smudge => return Feel { size: (0.6, 1.0), alpha: (0.4, 0.8), hardness: 0.4, spacing: 0.1, ..PLAIN },
         PaintOp::Clone => return Feel { size: (0.6, 1.0), hardness: 0.6, spacing: 0.08, ..PLAIN },
@@ -784,14 +915,14 @@ fn feel(kind: BrushKind, op: PaintOp) -> Feel {
         PaintOp::Paint => {}
     }
     match kind {
-        BrushKind::Pencil => Feel { size: (0.55, 1.0), alpha: (0.25, 0.95), hardness: 0.7, spacing: 0.12, grain: 0.6, build: Some(0.6), ..PLAIN },
+        BrushKind::Pencil => Feel { size: (0.45, 1.0), alpha: (0.15, 0.95), hardness: 0.85, spacing: 0.12, grain: 0.6, build: Some(0.6), ..PLAIN },
         BrushKind::SoftPencil => Feel { size: (0.6, 1.0), alpha: (0.45, 1.0), hardness: 0.5, spacing: 0.08, grain: 0.85, tooth: 2.5, build: Some(0.7), ..PLAIN },
-        BrushKind::ColoredPencil => Feel { size: (0.7, 1.0), alpha: (0.6, 0.95), hardness: 0.75, spacing: 0.07, tooth: 2.6, build: Some(0.35), texture: Texture::Wax, ..PLAIN },
-        BrushKind::Ink => Feel { size: (0.12, 1.0), hardness: 0.9, spacing: 0.06, ..PLAIN },
+        BrushKind::ColoredPencil => Feel { size: (0.7, 1.0), alpha: (0.6, 0.95), hardness: 0.88, spacing: 0.07, tooth: 2.6, build: Some(0.35), texture: Texture::Wax, ..PLAIN },
+        BrushKind::Ink => Feel { size: (0.05, 1.0), hardness: 1.0, spacing: 0.06, ..PLAIN },
         BrushKind::HardPen => Feel { size: (0.85, 1.0), hardness: 1.0, spacing: 0.04, ..PLAIN },
         BrushKind::SoftPen => Feel { size: (0.55, 1.0), alpha: (0.8, 1.0), hardness: 0.3, spacing: 0.05, ..PLAIN },
-        BrushKind::Marker => Feel { size: (0.9, 1.0), alpha: (0.5, 0.6), hardness: 0.85, spacing: 0.08, ..PLAIN },
-        BrushKind::Paint => Feel { size: (0.7, 1.0), alpha: (0.85, 1.0), hardness: 0.75, spacing: 0.06, grain: 0.3, ..PLAIN },
+        BrushKind::Marker => Feel { size: (0.9, 1.0), alpha: (0.5, 0.6), hardness: 1.0, spacing: 0.08, ..PLAIN },
+        BrushKind::Paint => Feel { size: (0.7, 1.0), alpha: (0.85, 1.0), hardness: 0.92, spacing: 0.06, grain: 0.3, ..PLAIN },
         BrushKind::DryBrush => Feel { size: (0.4, 1.0), hardness: 1.0, spacing: 0.08, texture: Texture::Bristles { count: 12.0, fiber: 3.0, rag: 0.3, ink: (1.15, 0.35), dry: 22.0 }, ..PLAIN },
         BrushKind::Bristle => Feel { size: (0.35, 1.0), hardness: 1.0, spacing: 0.06, texture: Texture::Bristles { count: 22.0, fiber: 6.0, rag: 0.12, ink: (0.88, 0.7), dry: 60.0 }, ..PLAIN },
         BrushKind::Airbrush => Feel { alpha: (0.04, 0.2), hardness: 0.0, spacing: 0.08, build: Some(1.0), ..PLAIN },
@@ -805,7 +936,7 @@ fn feel(kind: BrushKind, op: PaintOp) -> Feel {
 
 /// Radius in canvas px of a dab of `spec`'s brush at `pressure` (0..1).
 pub fn brush_radius(spec: &BrushSpec, pressure: f32) -> f32 {
-    (spec.size * 0.5 * lerp(feel(spec.kind, spec.op).size, pressure.clamp(0.0, 1.0))).max(0.35)
+    (spec.size * 0.5 * lerp(feel(spec.kind, spec.op).size, pressure.clamp(0.0, 1.0))).max(THINNEST)
 }
 
 /// Pen pressure in 0..1; a pressure that isn't a number counts as none.
@@ -989,17 +1120,25 @@ impl Stroke {
         self
     }
 
-    /// Pen pressure turned on for this brush, or left as it was made. (Off is up to the
-    /// points: see [`Pressure::force`].) Comes after the brush is chosen.
+    /// Pen pressure turned on for this brush, set by hand, or left as it was made. (Off is
+    /// up to the points: see [`Pressure::force`].) Comes after the brush is chosen.
     pub fn with_pressure(mut self, p: Pressure) -> Self {
-        if p == Pressure::On && !self.feel.reacts() {
-            self.feel.size.0 = self.feel.size.1 * PRESSED_SIZE;
+        self.feel.press(p);
+        self
+    }
+
+    /// How sharp the edge is, percent (`None`: as the brush was made). Comes after the
+    /// brush is chosen; only for brushes that have one (see [`edge_made`]).
+    pub fn with_edge(mut self, sharp: Option<u8>) -> Self {
+        if let Some(e) = sharp.filter(|_| self.feel.edged()) {
+            self.feel.hardness = e.min(100) as f32 / 100.0;
         }
         self
     }
 
-    fn radius(&self, pressure: f32) -> f32 {
-        (self.spec.size * 0.5 * lerp(self.feel.size, pressure.clamp(0.0, 1.0))).max(0.35)
+    /// Radius of a dab at `pressure`, canvas px.
+    pub fn radius(&self, pressure: f32) -> f32 {
+        (self.spec.size * 0.5 * lerp(self.feel.size, pressure.clamp(0.0, 1.0))).max(THINNEST)
     }
 
     /// The brush's texture follows the stroke's direction.
@@ -1106,21 +1245,27 @@ impl Stroke {
         let (hard, grain, tooth, texture, pressure) = (self.feel.hardness, self.feel.grain, self.feel.tooth, self.feel.texture, p.pressure);
         let (dx, dy) = self.pen.dir;
         // A tip image: turned with the stroke and/or at random, sized to the brush.
-        let tip = self.feel.tip.clone();
+        let tips = self.feel.tip.clone();
+        let tip = tips.as_ref().map(|all| &all[((all[0].size as f32 / (2.0 * r)).log2().round().max(0.0) as usize).min(all.len() - 1)]);
         let mut turn = if self.feel.follow { dy.atan2(dx) } else { 0.0 };
         if self.feel.spin > 0.0 {
             turn += (noise2(self.dabs as i32, 3, 5) - 0.5) * self.feel.spin * std::f32::consts::TAU;
         }
         let (sin, cos) = turn.sin_cos();
         let paper_at = |x: i32, y: i32| if tooth > 0.0 { fbm(x as f32 / tooth, y as f32 / tooth, 7) } else { paper(x, y) };
+        // The edge fades over `band` px, but over one pixel at least, and then across the
+        // dab's true outline: sharp without being jagged, at any size.
+        let band = (1.0 - hard.clamp(0.0, 1.0)) * r;
+        let crisp = (2.0 - band).clamp(0.0, 1.0);
+        let (outer, fade) = (r + 0.5 * crisp, band.max(1.0));
         // Coverage of the dab at a pixel (0..1).
-        let cover = |x: i32, y: i32| -> f32 {
+        let covers = |x: i32, y: i32| -> f32 {
             let (fx, fy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
             let d = (fx * fx + fy * fy).sqrt();
             if d > r * reach + 0.5 {
                 return 0.0;
             }
-            if let Some(tip) = &tip {
+            if let Some(tip) = tip {
                 // Into the tip's own square (turned back by `turn`).
                 let (lx, ly) = (fx * cos + fy * sin, -fx * sin + fy * cos);
                 let c = tip.sample(lx / (2.0 * r) + 0.5, ly / (2.0 * r) + 0.5);
@@ -1134,13 +1279,12 @@ impl Stroke {
             let side = if across < 0.0 { 0.0 } else { 7.3 };
             match texture {
                 Texture::Plain | Texture::Wax => {
-                    let edge = (r - d + 0.5).clamp(0.0, 1.0);
-                    let n = d / r;
-                    let soft = if n <= hard || hard >= 1.0 { 1.0 } else { 1.0 - smoothstep(hard, 1.0, n) };
+                    let t = ((outer - d) / fade).clamp(0.0, 1.0);
+                    let edge = lerp((t * t * (3.0 - 2.0 * t), t), crisp);
                     let g = if grain > 0.0 { 1.0 - grain * (1.0 - paper_at(x, y)).powf(0.7) } else { 1.0 };
                     // Wax: the paper's valleys stay bare, fewer of them with more pressure.
                     let wax = if matches!(texture, Texture::Wax) { ((0.25 + 0.4 * pressure - paper_at(x, y)) / 0.2 + 0.5).clamp(0.0, 1.0) } else { 1.0 };
-                    (soft.min(edge) * g * wax).max(0.0)
+                    (edge * g * wax).max(0.0)
                 }
                 Texture::Bristles { count, fiber, rag, ink, dry } => {
                     let bite = rag * (0.55 * fbm(u / (r * 0.9), side, 21) + 0.45 * vnoise(u / (r * 0.12), side, 22));
@@ -1171,6 +1315,8 @@ impl Stroke {
                 }
             }
         };
+        // A dab narrower than a pixel covers only part of it.
+        let cover = |x: i32, y: i32| covers(x, y).min(2.0 * r);
         // Alpha lock and clipping: less paint where less is allowed. (Worked out first:
         // the dab then changes `self`.)
         let limited: Option<Vec<f32>> = self.limit.as_ref().map(|l| {
@@ -2013,7 +2159,7 @@ mod tests {
         let width = |kind: BrushKind, custom: Option<&crate::CustomBrush>, set: Pressure, p: f32| {
             let mut r = Raster::default();
             let s = Stroke::new(BrushSpec { size: 40.0, ..spec(kind, PaintOp::Paint) }, &r, 400, 100).with_brush(custom).with_pressure(set);
-            let pts: Vec<Point> = line(50.0).into_iter().map(|q| Point { pressure: set.force(p), ..q }).collect();
+            let pts: Vec<Point> = line(50.0).into_iter().map(|q| Point { pressure: set.force(&spec(kind, PaintOp::Paint), p), ..q }).collect();
             run_stroke(&mut r, s, &pts);
             (0..100).filter(|&y| r.pixel(100, y)[3] > 20).count()
         };
@@ -2031,6 +2177,97 @@ mod tests {
         let even = crate::CustomBrush { min_size: 1.0, ..crate::CustomBrush::from_base("Even", BrushKind::Ink) };
         assert_eq!(width(BrushKind::Ink, Some(&even), Pressure::Own, 0.1), width(BrushKind::Ink, Some(&even), Pressure::Own, 1.0));
         assert!(width(BrushKind::Ink, Some(&even), Pressure::On, 0.1) * 2 < width(BrushKind::Ink, Some(&even), Pressure::On, 1.0));
+    }
+
+    /// The three sliders: how light a touch is enough, how thin and how pale it gets.
+    #[test]
+    fn the_pressure_sliders_shape_the_stroke() {
+        // Height and darkness of a light stroke of a 40 px brush.
+        let look = |kind: BrushKind, set: Pressure, p: f32| {
+            let (mut r, s) = (Raster::default(), BrushSpec { size: 40.0, ..spec(kind, PaintOp::Paint) });
+            let pts: Vec<Point> = line(50.0).into_iter().map(|q| Point { pressure: set.force(&s, p), ..q }).collect();
+            if kind.is_vector() {
+                crate::VectorStroke::new(&pts, s.color, s.size, 1.0, false).unwrap().paint(&mut r, 400, 100);
+            } else {
+                let stroke = Stroke::new(s, &r, 400, 100).with_pressure(set);
+                run_stroke(&mut r, stroke, &pts);
+            }
+            ((0..100).map(|y| r.pixel(100, y)[3] as f32 / 255.0).sum::<f32>(), r.pixel(100, 50)[3])
+        };
+        let set = |sensitivity, size, opacity| Pressure::Set(Press { sensitivity, size, opacity });
+        for kind in [BrushKind::HardPen, BrushKind::Ink, BrushKind::VectorPen] {
+            let at = |s, p| look(kind, s, p).0;
+            assert!((at(set(50, 50, 0), 0.0) - 20.0).abs() < 1.2, "{kind:?}: half size at no pressure: {}", at(set(50, 50, 0), 0.0));
+            assert!((at(set(50, 0, 0), 0.1) - 40.0).abs() < 1.2, "{kind:?}: pressure leaves the size alone");
+            let (firm, even, light) = (at(set(10, 80, 0), 0.4), at(set(50, 80, 0), 0.4), at(set(90, 80, 0), 0.4));
+            assert!(firm + 4.0 < even && even + 4.0 < light, "{kind:?}: {firm} {even} {light}");
+            for s in [0, 50, 100] {
+                assert!((at(set(s, 80, 0), 1.0) - 40.0).abs() < 1.2, "{kind:?}: a full press is always the full size");
+            }
+        }
+        assert_eq!(look(BrushKind::HardPen, set(50, 0, 100), 0.5).1, 128, "half as dark at half pressure");
+        assert_eq!(look(BrushKind::HardPen, set(50, 0, 0), 0.5).1, 255);
+        // The sliders start where the brush is, and setting them there changes nothing.
+        let own = Pressure::Own.press(BrushKind::Ink, PaintOp::Paint, None);
+        assert_eq!(own, Press { sensitivity: 50, size: 95, opacity: 0 });
+        assert_eq!(look(BrushKind::Ink, Pressure::Set(own), 0.3), look(BrushKind::Ink, Pressure::Own, 0.3));
+        assert_eq!(Pressure::On.press(BrushKind::HardPen, PaintOp::Paint, None).size, 80);
+    }
+
+    /// Sharp brushes have an edge one pixel wide at any size, and a line that thins out
+    /// gets paler once it's narrower than a pixel.
+    #[test]
+    fn edges_are_sharp_at_any_size_and_follow_the_slider() {
+        let edge = |kind: BrushKind, op: PaintOp, size: f32, sharp: Option<u8>| {
+            let mut r = Raster::default();
+            if op == PaintOp::Erase {
+                let full = crate::Selection::ellipse(400, 400, [200.0, 200.0, 900.0, 900.0]);
+                let mut s = Stroke::new(spec(BrushKind::HardPen, PaintOp::Paint), &r, 400, 400);
+                s.fill_area(&mut r, &full);
+            }
+            let s = Stroke::new(BrushSpec { size, ..spec(kind, op) }, &r, 400, 400).with_edge(sharp);
+            run_stroke(&mut r, s, &[Point { x: 40.0, y: 200.0, pressure: 1.0 }, Point { x: 360.0, y: 200.0, pressure: 1.0 }]);
+            (200..400).filter(|&y| (6..250).contains(&r.pixel(200, y)[3])).count()
+        };
+        for size in [6.0, 40.0, 200.0] {
+            for (kind, op) in [(BrushKind::Ink, PaintOp::Paint), (BrushKind::HardPen, PaintOp::Paint), (BrushKind::Marker, PaintOp::Erase)] {
+                assert!(edge(kind, op, size, None) <= 1, "{kind:?} {op:?} at {size}: {}", edge(kind, op, size, None));
+            }
+        }
+        let soft = [100, 70, 40, 0].map(|e| edge(BrushKind::Ink, PaintOp::Paint, 100.0, Some(e)));
+        assert!(soft.windows(2).all(|w| w[0] + 8 < w[1]), "softer and softer: {soft:?}");
+        assert_eq!(edge_made(BrushKind::Ink, PaintOp::Paint, None), Some(100));
+        assert_eq!([BrushKind::Bristle, BrushKind::VectorPen].map(|k| edge_made(k, PaintOp::Paint, None)), [None; 2]);
+        // Each step thinner covers less, all the way down.
+        let ink = |p: f32| {
+            let mut r = Raster::default();
+            paint_stroke(&mut r, BrushSpec { size: 20.0, ..spec(BrushKind::Ink, PaintOp::Paint) }, 400, 100, &line(50.0).into_iter().map(|q| Point { pressure: p, ..q }).collect::<Vec<_>>());
+            (0..100).map(|y| r.pixel(100, y)[3] as u32).sum::<u32>() as f32 / 255.0
+        };
+        let widths = [0.0, 0.05, 0.1, 0.3, 0.6, 1.0].map(ink);
+        assert!(widths.windows(2).all(|w| w[0] < w[1]), "{widths:?}");
+        assert!((widths[0] - 1.0).abs() < 0.3 && (widths[5] - 20.0).abs() < 1.0, "{widths:?}");
+    }
+
+    #[test]
+    fn jumps_in_pressure_are_evened_out() {
+        let mut e = EvenPressure::default();
+        assert_eq!(e.next(0.2), 0.2, "starts where the pen does");
+        let (up, down) = (e.next(1.0), e.next(0.0));
+        assert!(up > 0.5 && up < 0.7 && down < 0.2, "{up} {down}");
+        let mut mouse = EvenPressure::default();
+        assert!((0..5).all(|_| mouse.next(1.0) == 1.0));
+    }
+
+    /// A tip picture much bigger than the brush is shrunk evenly: nothing of it gets lost.
+    #[test]
+    fn a_big_tip_stays_clean_on_a_small_brush() {
+        let alpha: Vec<u8> = (0..128 * 128).map(|i| if (i / 2) % 2 == 0 { 255 } else { 0 }).collect();
+        let c = crate::CustomBrush { tip: Some(Arc::new(crate::BrushTip { size: 128, alpha })), min_size: 1.0, ..crate::CustomBrush::from_base("Lines", BrushKind::Ink) };
+        let mut r = Raster::default();
+        paint_stroke_with(&mut r, spec(BrushKind::Ink, PaintOp::Paint), Some(&c), 60, 60, &[Point { x: 30.3, y: 30.1, pressure: 1.0 }]);
+        let inside: Vec<u8> = (27..33).flat_map(|y| (27..33).map(move |x| (x, y))).map(|(x, y)| r.pixel(x, y)[3]).collect();
+        assert!(inside.iter().all(|a| a.abs_diff(128) < 12), "{inside:?}");
     }
 
     /// A pressure that isn't a number paints as no pressure, and doesn't spoil the stroke.

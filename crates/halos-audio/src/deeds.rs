@@ -58,6 +58,10 @@ pub enum Deed {
     LearnNoise { track: Id, part: Option<(f64, f64)> },
     /// Brings a voice near to that of another recording.
     MatchVoice { track: Id, like: Id },
+    /// Somebody else says it, acted the same: `voice` in [`halos_voice::voices::VOICES`],
+    /// `pitch` in semitones on top. `same_pitch`: in the key it is in, for singing. Each
+    /// sound gets it as a new take. Downloads the model if it isn't there: ask before.
+    ChangeVoice { sounds: Vec<Id>, voice: usize, pitch: f32, same_pitch: bool },
     /// Files added at a place, one after another or each on its own track.
     Import { files: Vec<PathBuf>, at: f64, track: Option<Id> },
 }
@@ -97,6 +101,7 @@ impl Deed {
             Deed::SayAgain { .. } => "Say it in another language",
             Deed::LearnNoise { .. } => "Learn the noise",
             Deed::MatchVoice { .. } => "Match a voice",
+            Deed::ChangeVoice { .. } => "Change the voice",
             Deed::Import { .. } => "Add sounds",
         }
     }
@@ -126,6 +131,12 @@ impl Deed {
             Deed::SayAgain { lines, who } => say_again(lines, who, work),
             Deed::LearnNoise { track, part } => learn_noise(doc, files, track, part),
             Deed::MatchVoice { track, like } => match_voice(doc, files, track, like),
+            Deed::ChangeVoice { sounds, voice, pitch, same_pitch } => {
+                let from = if halos_voice::installed() { 0.0 } else { 0.5 };
+                halos_voice::install(&|v| work.at(v * from))?;
+                let program = halos_encore::program()?;
+                part(work, from, 1.0 - from, |w| change_voice(doc, files, &sounds, (voice, pitch, same_pitch), w, &|job, at| halos_voice::change(&program, job, at)))
+            }
             Deed::Import { files: list, at, track } => import(list, at, track, work),
         }
     }
@@ -1158,6 +1169,215 @@ fn part<T: Send>(work: &Work, from: f64, size: f64, f: impl FnOnce(&Work) -> Res
     })
 }
 
+/// Where recordings with another voice are kept.
+const VOICES: &str = "Voices";
+
+/// Which of [`halos_voice::voices::VOICES`] says a sound now. None: whoever was recorded.
+pub fn voice_of(s: &Sound) -> Option<usize> {
+    halos_voice::voices::named(s.takes.get(s.parts.first()?.1)?.name.strip_prefix("As ")?)
+}
+
+/// Hears the recording again where a changed voice is heard.
+pub fn as_recorded(s: &mut Sound) {
+    let voice = |t: &Take| t.name.strip_prefix("As ").is_some_and(|n| halos_voice::voices::named(n).is_some());
+    if voice_of(s).is_some()
+        && let Some(k) = s.takes[..s.parts[0].1].iter().rposition(|t| !voice(t))
+    {
+        s.use_take(k);
+    }
+}
+
+/// The recording a sound is made from, also when a changed voice is heard now: the file and
+/// where the sound starts in it.
+fn recording(files: &Media, s: &Sound) -> Result<(Id, f64), String> {
+    if s.takes.is_empty() || s.parts.is_empty() {
+        return Ok((s.media, s.offset));
+    }
+    let dir = synth::folder().join(VOICES);
+    let made = |t: &Take| files.get(&t.media).is_some_and(|p| Path::new(p).parent() == Some(&dir));
+    let mut from: Vec<(Id, f64)> = Vec::new();
+    for (_, k) in &s.parts {
+        // A changed voice comes after what it was made from.
+        let t = s.takes[..=(*k).min(s.takes.len() - 1)].iter().rev().find(|t| !made(t)).ok_or("The recording of it is missing")?;
+        if !from.contains(&(t.media, t.offset)) {
+            from.push((t.media, t.offset));
+        }
+    }
+    if from.len() == 1 { Ok(from[0]) } else { Err(format!("{} is put together from several takes: use Make It One Sound first", s.name)) }
+}
+
+/// A folder for a while.
+struct Room(PathBuf);
+
+impl Room {
+    fn new() -> Result<Room, String> {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("halos-work-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("can't make {}: {e}", dir.display()))?;
+        Ok(Room(dir))
+    }
+}
+
+impl Drop for Room {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// One file to give another voice: only the parts of it that are heard.
+struct Changing {
+    media: Id,
+    /// The track it is on: everybody there counts as one person.
+    track: usize,
+    side: usize,
+    /// Seconds of the file.
+    parts: Vec<(f64, f64)>,
+    to: PathBuf,
+}
+
+/// `run` is what does the job, with the model.
+fn change_voice(doc: &SoundEdit, files: &Media, ids: &[Id], (voice, up, same_pitch): (usize, f32, bool), work: &Work, run: &dyn Fn(&halos_voice::Job, halos_encore::Progress) -> Result<(), String>) -> Result<Apply, String> {
+    use std::io::{Read, Write};
+    let name = format!("As {}", halos_voice::voices::VOICES.get(voice).ok_or("There is no such voice")?.name);
+    let mut list: Vec<Changing> = Vec::new();
+    let mut use_of: Vec<(Id, usize, f64)> = Vec::new();
+    for id in ids {
+        let s = sound(doc, *id)?;
+        let track = doc.find(*id).ok_or(GONE)?.0;
+        let (media, offset) = recording(files, s)?;
+        let end = file_of(files, media)?.secs();
+        // A bit more than is heard, so it can still be made longer. One that starts again and
+        // again needs a file that ends where its own does.
+        let to = if s.repeat { end } else { offset + s.len * s.rate() + 1.0 };
+        let heard = ((offset - 1.0).max(0.0), to.min(end));
+        if heard.1 - heard.0 < 0.05 {
+            continue;
+        }
+        let side = if s.sides == 1 || s.sides == 2 { s.sides } else { 0 };
+        let k = list.iter().position(|c| (c.media, c.track, c.side) == (media, track, side)).unwrap_or_else(|| {
+            list.push(Changing { media, track, side, parts: Vec::new(), to: PathBuf::new() });
+            list.len() - 1
+        });
+        list[k].parts.push(heard);
+        use_of.push((*id, k, offset));
+    }
+    if list.is_empty() {
+        return Err("There is nothing to hear in it".into());
+    }
+    for c in &mut list {
+        c.parts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut one: Vec<(f64, f64)> = Vec::new();
+        for p in std::mem::take(&mut c.parts) {
+            match one.last_mut().filter(|l| p.0 <= l.1 + 1.0) {
+                Some(l) => l.1 = l.1.max(p.1),
+                None => one.push(p),
+            }
+        }
+        c.parts = one;
+    }
+    // The same again is there already. How high somebody is moved depends on all of it.
+    let all: Vec<String> = list.iter().map(|c| format!("{:?} {} {} {:?}", files.get(&c.media), c.track, c.side, c.parts)).collect();
+    let dir = synth::folder().join(VOICES);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("can't make {}: {e}", dir.display()))?;
+    for (k, c) in list.iter_mut().enumerate() {
+        let of = files.get(&c.media).and_then(|p| Path::new(p).file_stem()).map_or("Voice".into(), |n| n.to_string_lossy().into_owned());
+        let key = crate::pcm::hash(&[format!("{all:?} {k} {name} {up} {same_pitch}").as_bytes()]);
+        c.to = dir.join(format!("{} {name} {}.wav", save::file_name(&of), &key[..6]));
+    }
+    if !list.iter().all(|c| c.to.is_file()) {
+        let room = Room::new()?;
+        let disk = |e: std::io::Error| format!("the disk is full? {e}");
+        let mut job = halos_voice::Job { pieces: Vec::new(), voice, pitch: up, same_pitch };
+        let total: f64 = list.iter().flat_map(|c| &c.parts).map(|p| p.1 - p.0).sum();
+        let mut read = 0.0;
+        let mut buf = vec![[0.0; 2]; RATE as usize];
+        let at = |t: f64| (t * RATE as f64).round() as i64;
+        for c in &list {
+            let p = file_of(files, c.media)?;
+            for (a, b) in &c.parts {
+                let n = job.pieces.len();
+                let piece = halos_voice::Piece { who: c.track, from: room.0.join(format!("{n}.in")), to: room.0.join(format!("{n}.out")) };
+                let mut f = std::io::BufWriter::new(std::fs::File::create(&piece.from).map_err(disk)?);
+                let (mut i, end) = (at(*a), at(*b));
+                while i < end {
+                    let k = ((end - i) as usize).min(buf.len());
+                    p.read(i, &mut buf[..k]);
+                    for s in &buf[..k] {
+                        let v = match c.side {
+                            1 => s[0],
+                            2 => s[1],
+                            _ => (s[0] + s[1]) / 2.0,
+                        };
+                        f.write_all(&v.to_le_bytes()).map_err(disk)?;
+                    }
+                    i += k as i64;
+                    read += k as f64 / RATE as f64;
+                    work.at(read / total * 0.04)?;
+                }
+                f.flush().map_err(disk)?;
+                job.pieces.push(piece);
+            }
+        }
+        run(&job, &|v| work.at(0.04 + v * 0.92))?;
+        // Every file keeps the times of its recording, silent where nothing of it is heard:
+        // trims, words and repairs fit as they are.
+        let mut done = job.pieces.iter();
+        for c in &list {
+            let tmp = c.to.with_extension("part");
+            let mut go = || -> std::io::Result<()> {
+                let mut w = wav::Wav::create(&tmp, RATE, 1, wav::Bits::I24)?;
+                let none = vec![0.0f32; RATE as usize];
+                for ((a, b), piece) in c.parts.iter().zip(&mut done) {
+                    while (w.frames as i64) < at(*a) {
+                        let k = (at(*a) - w.frames as i64).min(none.len() as i64) as usize;
+                        w.write(&none[..k])?;
+                    }
+                    let mut f = std::io::BufReader::new(std::fs::File::open(&piece.to)?);
+                    let (mut left, mut raw, mut x) = ((at(*b) - at(*a)) as usize, vec![0u8; 1 << 16], Vec::new());
+                    while left > 0 {
+                        let k = left.min(raw.len() / 4);
+                        f.read_exact(&mut raw[..k * 4])?;
+                        x.clear();
+                        x.extend(raw[..k * 4].chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])));
+                        w.write(&x)?;
+                        left -= k;
+                    }
+                }
+                w.finish().map(drop)
+            };
+            if let Err(e) = go().and_then(|()| std::fs::rename(&tmp, &c.to)) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(disk(e));
+            }
+        }
+    }
+    work.at(1.0)?;
+    let to: Vec<PathBuf> = list.into_iter().map(|c| c.to).collect();
+    Ok(Box::new(move |doc, add| {
+        let media: Vec<Id> = to.iter().map(|p| add(p, &p.file_stem().unwrap_or_default().to_string_lossy())).collect();
+        let mut n = 0;
+        for (id, k, was) in &use_of {
+            let Some(s) = doc.sound_mut(*id) else { continue };
+            // It may have been trimmed in the meantime: the times of both files are the same.
+            let now = if s.takes.is_empty() { s.offset } else { s.takes.get(s.part_at(0.0)).map_or(*was, |t| t.offset) };
+            // The same voice once more takes the place of what it was before.
+            match s.takes.iter().position(|t| t.name == name) {
+                Some(i) => {
+                    (s.takes[i].media, s.takes[i].offset) = (media[*k], now);
+                    s.use_take(i);
+                }
+                None => drop(doc.add_take(*id, Some(&name), media[*k], now)),
+            }
+            n += 1;
+        }
+        if n == 0 {
+            return Err(GONE.into());
+        }
+        Ok(format!("{name}. The recording is kept as a take"))
+    }))
+}
+
 /// A name in `dir` that isn't taken.
 fn free_name(dir: &Path, name: &str, ext: &str) -> PathBuf {
     let first = dir.join(format!("{name}.{ext}"));
@@ -1436,6 +1656,67 @@ mod tests {
         println!("{}", d.run(Deed::One { sounds: ids.clone() }).unwrap());
         let s = d.doc.sound(ids[0]).unwrap();
         assert!(s.takes.len() == 3 && s.parts == [(1.0, 2)]);
+    }
+
+    #[test]
+    fn a_changed_voice_is_a_take_that_fits_the_recording() {
+        let v = talking();
+        let (mut d, ids) = Desk::new(&[("Interview", Kind::Voice, &v, 2.0)]);
+        // Two parts of it are heard, from its middle.
+        let s = d.doc.sound_mut(ids[0]).unwrap();
+        s.trim_start(3.0);
+        s.trim_end(4.0);
+        let was = d.mix();
+        // A stand-in for the model: the same, half as loud.
+        let jobs = std::sync::Mutex::new(Vec::new());
+        let half = |job: &halos_voice::Job, at: halos_encore::Progress| {
+            for p in &job.pieces {
+                let x = std::fs::read(&p.from).unwrap();
+                let y: Vec<u8> = x.chunks_exact(4).flat_map(|c| (f32::from_le_bytes(c.try_into().unwrap()) / 2.0).to_le_bytes()).collect();
+                std::fs::write(&p.to, y).unwrap();
+            }
+            jobs.lock().unwrap().push(job.clone());
+            at(1.0)
+        };
+        let go = |d: &mut Desk, voice: usize, up: f32| {
+            let f = change_voice(&d.doc, &d.files, &ids, (voice, up, false), &Work::default(), &half).unwrap();
+            let files = &mut d.files;
+            f(&mut d.doc, &mut |p, _| {
+                let id = Id::new();
+                files.insert(id, p.to_string_lossy().into_owned());
+                id
+            })
+            .unwrap()
+        };
+        assert!(go(&mut d, 0, 0.5).starts_with("As Atlas"));
+        let now = d.mix();
+        assert_eq!(was.len(), now.len());
+        // In the same place, to the sample.
+        let off: Vec<S> = was.iter().zip(&now).map(|(a, b)| [(a[0] + a[1]) / 4.0 - b[0]; 2]).collect();
+        assert!(rms(&now) > 0.005 && rms(&off) < 1e-4, "{} {}", rms(&now), rms(&off));
+        let s = d.doc.sound(ids[0]).unwrap();
+        assert_eq!((s.takes.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), s.parts.as_slice()), (vec!["Take 1", "As Atlas"], &[(1.0, 1)][..]));
+        // Another voice is made from the recording, not from the changed one; the same voice
+        // again takes its own place, and the same wish again is not worked out twice.
+        go(&mut d, 1, 0.5);
+        go(&mut d, 1, 2.0);
+        go(&mut d, 1, 2.0);
+        let s = d.doc.sound(ids[0]).unwrap();
+        assert_eq!((s.takes.len(), s.parts.as_slice()), (3, &[(1.0, 2)][..]));
+        assert!((rms(&d.mix()) / rms(&now) - 1.0).abs() < 0.01);
+        // And back.
+        let mut back = s.clone();
+        assert_eq!(voice_of(&back), Some(1));
+        as_recorded(&mut back);
+        assert_eq!((voice_of(&back), back.parts.as_slice()), (None, &[(1.0, 0)][..]));
+        let jobs = jobs.lock().unwrap();
+        assert_eq!(jobs.len(), 3);
+        assert!(jobs.iter().all(|j| !j.pieces[0].from.exists()), "nothing is left behind");
+        // Only what is heard of a long recording is worked on.
+        assert!(jobs[0].pieces.len() == 1);
+        for t in &s.takes[1..] {
+            let _ = std::fs::remove_file(&d.files[&t.media]);
+        }
     }
 
     #[test]

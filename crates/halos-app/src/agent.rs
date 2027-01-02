@@ -223,11 +223,19 @@ impl Agents {
                 continue;
             }
             // What takes a while is worked on beside the app, which goes on as always.
-            let light = req.tool == halos_agent::light_tools::NAME;
-            let roto = req.tool == halos_agent::roto_tools::NAME;
-            let result = if light || roto || sound_tools::is(&req.tool) {
+            let (light, roto, encore) = (req.tool == halos_agent::light_tools::NAME, req.tool == halos_agent::roto_tools::NAME, req.tool == halos_agent::encore_tools::NAME);
+            let result = if light || roto || encore || sound_tools::is(&req.tool) {
                 let host = &mut Live { ed, ctx };
-                match if light || roto { tools::open_sequence_for(host, &req.tool); if light { halos_agent::light_tools::begin(host, &req.args) } else { halos_agent::roto_tools::begin_later(host, &req.args) } } else { sound_tools::begin(host, &req.tool, &req.args) } {
+                if light || roto {
+                    tools::open_sequence_for(host, &req.tool);
+                }
+                let begun = match () {
+                    _ if light => halos_agent::light_tools::begin(host, &req.args),
+                    _ if roto => halos_agent::roto_tools::begin_later(host, &req.args),
+                    _ if encore => halos_agent::encore_tools::begin(&req.args),
+                    _ => sound_tools::begin(host, &req.tool, &req.args),
+                };
+                match begun {
                     Ok(sound_tools::Answer::Now(v)) => Ok(v),
                     Ok(sound_tools::Answer::Later(s)) => {
                         let (tx, done) = channel();

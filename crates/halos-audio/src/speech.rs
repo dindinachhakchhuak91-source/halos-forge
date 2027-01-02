@@ -260,6 +260,11 @@ pub fn models() -> PathBuf {
 }
 
 impl Model {
+    /// What it is in Halos Encore.
+    pub fn part(&self) -> halos_encore::Part {
+        if self.file == MODELS[0].file { halos_encore::Part::Words } else { halos_encore::Part::WordsBest }
+    }
+
     pub fn path(&self) -> PathBuf {
         models().join(self.file)
     }
@@ -444,7 +449,10 @@ fn with_whisper(p: &Arc<Pcm>, m: Model, language: &str, work: &Work) -> Result<V
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let mut child = c.spawn().map_err(|e| format!("FFmpeg can't be started: {e}"))?;
+    // One model at a time, and it is gone when its work is done.
+    let _turn = halos_encore::turn(m.part(), &mut || work.at(0.0))?;
+    let mut run = halos_encore::Held::new(c.spawn().map_err(|e| format!("FFmpeg can't be started: {e}"))?);
+    let child = &mut run.child;
     let mut stdin = child.stdin.take().ok_or("FFmpeg doesn't listen")?;
     let stdout = child.stdout.take().ok_or("FFmpeg doesn't answer")?;
     let mut stderr = child.stderr.take().ok_or("FFmpeg doesn't answer")?;

@@ -361,7 +361,7 @@ fn the_tray_hides_and_pen_pressure_is_switched_per_brush() {
     };
     k.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("anim_tray_more"), true));
     settle(&mut k);
-    let (tray, pressure) = (pos2(215.0, 34.0), pos2(892.0, 866.0));
+    let (tray, pressure) = (pos2(215.0, 34.0), pos2(875.0, 866.0));
 
     k.ed.project.view.draw.use_brush(halos_core::BrushKind::HardPen);
     let made = light(&mut k, 60.0);
@@ -385,6 +385,116 @@ fn the_tray_hides_and_pen_pressure_is_switched_per_brush() {
     assert_eq!(k.ed.brushes.pressure.get("hard_pen"), Some(&true));
     click(&mut k, tray);
     assert!(k.ed.project.view.draw.tray_open);
+}
+
+/// The pressure settings open when pressure is turned on: three lines with a knob each,
+/// dragged here with the pointer. They stay open while drawing, in both workspaces.
+#[test]
+fn the_pressure_settings_open_with_pressure_and_shape_the_line() {
+    let mut k = Desk::new();
+    let settle = |k: &mut Desk| (0..60).for_each(|_| k.step(vec![]));
+    let press = |k: &mut Desk, from: Pos2, to: Pos2| {
+        k.step(vec![Event::PointerMoved(from)]);
+        k.step(vec![k.button(from, true)]);
+        (1..=6).for_each(|i| k.step(vec![Event::PointerMoved(from.lerp(to, i as f32 / 6.0))]));
+        k.step(vec![k.button(to, false)]);
+        k.time += 1.0;
+        (0..30).for_each(|_| k.step(vec![]));
+    };
+    let panel = |k: &Desk| k.ctx.memory(|m| m.area_rect(egui::Id::unique("anim_press"))).expect("the settings show");
+    // A spot on line `i` of the settings, `v` percent along it.
+    let knob = |k: &Desk, i: usize, v: f32| {
+        let r = panel(k);
+        pos2(r.left() + 85.0 + 7.0 + (98.0 - 14.0) * v / 100.0, r.bottom() - 21.0 - 25.0 * (2 - i) as f32)
+    };
+    let light = |k: &mut Desk, y: f32| {
+        let pen = |k: &Desk, x: f32, phase| Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(1), phase, pos: k.at(x, y), force: Some(0.25) };
+        let (from, to) = (k.at(200.0, y), k.at(600.0, y));
+        k.step(vec![pen(k, 200.0, egui::TouchPhase::Start), Event::PointerMoved(from), k.button(from, true)]);
+        for i in 1..=8 {
+            let x = 200.0 + 50.0 * i as f32;
+            k.step(vec![pen(k, x, egui::TouchPhase::Move), Event::PointerMoved(k.at(x, y))]);
+        }
+        k.step(vec![pen(k, 600.0, egui::TouchPhase::End), k.button(to, false), Event::PointerGone]);
+        k.step(vec![]);
+        k.time += 1.0;
+        let a: Vec<u8> = (-30..30).map(|d| k.alpha(400, y as i32 + d)).collect();
+        (a.iter().map(|a| *a as f32 / 255.0).sum::<f32>(), *a.iter().max().unwrap())
+    };
+    k.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("anim_tray_more"), true));
+    k.ed.project.view.draw.use_brush(halos_core::BrushKind::HardPen);
+    settle(&mut k);
+    assert!(!k.ctx.memory(|m| m.area_rect(egui::Id::unique("anim_press"))).is_some_and(|_| k.ctx.data(|d| d.get_temp(super::animation::press_open_id()).unwrap_or(false))), "closed at first");
+    let button = pos2(875.0, 866.0);
+    press(&mut k, button, button);
+    assert_eq!(k.ed.brushes.pressure.get("hard_pen"), Some(&true));
+    let r = panel(&k);
+    assert!(r.bottom() < 845.0 && r.bottom() > 800.0 && r.width() < 250.0, "over its button: {r:?}");
+    let (thin, _) = light(&mut k, 100.0);
+    // Size: from 80% to 20%.
+    let (from, to) = (knob(&k, 1, 80.0), knob(&k, 1, 20.0));
+    press(&mut k, from, to);
+    let set = k.ed.brushes.press.get("hard_pen").copied().expect("set by hand");
+    assert!(set.size.abs_diff(20) <= 4 && (set.sensitivity, set.opacity) == (50, 0), "{set:?}");
+    let (wide, dark) = light(&mut k, 160.0);
+    assert!(wide > thin + 5.0 && dark == 255, "{thin} {wide} {dark}");
+    // Opacity: a light touch gets pale. Sensitivity: then a light touch is enough again.
+    let (from, to) = (knob(&k, 2, 0.0), knob(&k, 2, 90.0));
+    press(&mut k, from, to);
+    let (_, pale) = light(&mut k, 220.0);
+    assert!(pale < 110, "{pale}");
+    let (from, to) = (knob(&k, 0, 50.0), knob(&k, 0, 100.0));
+    press(&mut k, from, to);
+    let (_, strong) = light(&mut k, 280.0);
+    assert!(strong > pale + 60, "{pale} {strong}");
+    // The button beside it puts them away, and nothing is drawn through them.
+    let (at, n) = (panel(&k).center(), k.ed.seq().drawing.clone());
+    press(&mut k, at, at);
+    assert_eq!(k.ed.seq().drawing, n);
+    press(&mut k, button + vec2(34.0, 0.0), button + vec2(34.0, 0.0));
+    assert!(!k.ctx.data(|d| d.get_temp(super::animation::press_open_id()).unwrap_or(true)));
+
+    // The same in the Image workspace; a pixel canvas keeps its own.
+    let mut k = pixels(64, 64);
+    k.ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::unique("anim_tray_more"), true);
+        d.insert_temp(super::animation::press_open_id(), true);
+    });
+    settle(&mut k);
+    let (from, to) = (knob(&k, 1, 100.0), knob(&k, 1, 0.0));
+    press(&mut k, from, to);
+    assert!(k.ed.project.view.draw.pixel.press.size <= 2, "{:?}", k.ed.project.view.draw.pixel.press);
+    assert!(k.ed.brushes.press.is_empty());
+}
+
+/// The third slider on the left: how sharp the brush's edge is.
+#[test]
+fn the_edge_slider_softens_a_brush() {
+    let mut k = Desk::new();
+    (0..5).for_each(|_| k.step(vec![]));
+    let soft = |k: &mut Desk, y: f32| {
+        k.drag(&[(200.0, y), (600.0, y)]);
+        k.time += 1.0;
+        (-30..30).filter(|d| (6..250).contains(&k.alpha(400, y as i32 + d))).count()
+    };
+    assert!(soft(&mut k, 100.0) <= 2, "ink is sharp");
+    let r = k.ctx.memory(|m| m.area_rect(egui::Id::unique("anim_brush_sliders"))).expect("the sliders show");
+    // Its knob is at the top of the last slider; dragged to the bottom.
+    let (x, low) = (r.center().x, r.bottom() - 9.0 - 20.0);
+    let (from, to) = (pos2(x, low - 90.0), pos2(x, low + 10.0));
+    k.step(vec![Event::PointerMoved(from)]);
+    k.step(vec![k.button(from, true)]);
+    (1..=6).for_each(|i| k.step(vec![Event::PointerMoved(from.lerp(to, i as f32 / 6.0))]));
+    k.step(vec![k.button(to, false)]);
+    k.time += 1.0;
+    k.step(vec![]);
+    assert_eq!(k.ed.brushes.edges.get("ink"), Some(&0));
+    assert!(soft(&mut k, 160.0) >= 12, "now it's soft");
+    // A brush with bristles has no such edge.
+    k.ed.project.view.draw.use_brush(halos_core::BrushKind::Bristle);
+    (0..3).for_each(|_| k.step(vec![]));
+    let less = k.ctx.memory(|m| m.area_rect(egui::Id::unique("anim_brush_sliders"))).unwrap();
+    assert!(less.height() < r.height() - 30.0, "{less:?} {r:?}");
 }
 
 /// Pressing and holding the Brush button opens the list, which stays while it's held,
@@ -632,6 +742,16 @@ fn pictures() {
     let (key, on) = (d.pressure_key(d.tool), d.pressure_felt(d.tool, &k.ed.brushes));
     k.ed.brushes.set_pressure(&key, Some(!on));
     shot(&mut k, "18_tray_pressure", None);
+    k.ed.brushes.set_pressure(&key, Some(true));
+    k.ctx.data_mut(|d| d.insert_temp(super::animation::press_open_id(), true));
+    shot(&mut k, "18_tray_press_settings", None);
+    k.ed.project.view.draw.tool = DrawTool::Clone;
+    k.ed.brushes.set_pressure("tool:clone", Some(true));
+    shot(&mut k, "18_tray_press_settings_over_options", None);
+    k.ed.project.view.draw.use_brush(halos_core::BrushKind::VectorPen);
+    shot(&mut k, "18_tray_press_settings_vector", None);
+    k.ed.project.view.draw.use_brush(halos_core::BrushKind::Ink);
+    k.ctx.data_mut(|d| d.insert_temp(super::animation::press_open_id(), false));
     for b in ["hard_pen", "marker", "paint", "watercolor"] {
         k.ed.brushes.set_pressure(b, Some(true));
     }

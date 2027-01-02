@@ -256,7 +256,7 @@ impl Paint {
             }
             let Some(spec) = draw.brush_spec(DrawTool::Pen) else { return };
             let custom = draw.custom_brush(DrawTool::Pen, &ed.brushes).cloned();
-            let stroke = halos_core::paint::Stroke::new(spec, &raster, w, h).with_brush(custom.as_ref()).with_limit(t.limit.clone()).with_pressure(draw.pressure(DrawTool::Pen, &ed.brushes)).with_copies(copies);
+            let stroke = halos_core::paint::Stroke::new(spec, &raster, w, h).with_brush(custom.as_ref()).with_limit(t.limit.clone()).with_pressure(draw.pressure(DrawTool::Pen, &ed.brushes)).with_edge(draw.edge(DrawTool::Pen, &ed.brushes)).with_copies(copies);
             pen::outlined(&mut raster, stroke, &self.pen.path);
             if show {
                 raster = photo::shown_by_white(&raster);
