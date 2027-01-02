@@ -21,6 +21,9 @@ done most recently and why, what is unfinished, and what the owner expects.
   download button; the build stops if a place was forgotten), commit, and push a tag with that
   number (`v0.1.7`): it prepares a **draft** release, which the owner
   publishes. `setup.exe` is not code-signed yet, but works when it is. The plan is SignPath Foundation (free, but asks for a project with some reputation).
+- **GitHub keeps the compiled libraries** for its test run (`installer/libs.ps1`): each build of
+  `master` saves them when a library, a setting or the Rust version changed. `setup.exe` never uses
+  them, it is compiled from nothing.
 - **All tests pass**: `cargo test --workspace` (see §2 for counts).
 
 ---
