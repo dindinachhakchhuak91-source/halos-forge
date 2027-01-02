@@ -491,7 +491,7 @@ mod tests {
 
     #[test]
     fn unused_pictures_and_readers_are_let_go() {
-        let dir = std::env::temp_dir().join(format!("halos-stills-{}", std::process::id()));
+        let dir = halos_scratch::dir().join(format!("halos-stills-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let d = Decoder::new(&SharedCache::new(8 << 20));
         // 16 MB each: never more than the limit, however many are looked at.

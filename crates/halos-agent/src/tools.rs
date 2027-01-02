@@ -39,6 +39,8 @@ Cutting somebody out of a video: rotoscope follows a subject through a clip from
 
 Lighting: set_light puts a movable light on any clip (Advance Lighting), shading it as if it had depth: x/y in percent across the clip, height, color, ambient, contrast. It works on every computer. For a photo or video, make_light_map has an AI model work out the true shapes in it first (needs a graphics card, and the user's yes to a download the first time). Keyframe x/y to sweep the light. Check with snapshot.
 
+Lens flares: set_flare puts an Optical Flare on a clip, or on an adjustment layer for the whole scene: a `look` (warm_sun, blue_streak, soft_glow, starburst, old_lens, night_lamp), x/y in percent, brightness, size, color. Put it on a light that is in the picture.
+
 Halos Encore is the name of all AI models in Halos together (light maps, rotoscope, speech to text, voice changer). Only the one in use is loaded, one at a time; encore lists them and what is still to download. Never download one without the user's yes.
 
 Shadows: any clip (text, shape, picture) gets a shadow from the drop_shadow effect: add_effect {\"effect\":\"drop_shadow\",\"params\":[Distance px, Angle ° (135 = down-right), Radius px (softness), Intensity %, Red, Green, Blue]}, e.g. [12,135,16,60,0,0,0]. No shadow on titles unless the user asks for one; it is only for text whose color is close to what is behind it (white text over a bright sky). Text that already stands out (white on a dark background, or on a colored box like a label chip) gets none. Check with snapshot.
@@ -85,7 +87,7 @@ pub fn list() -> Vec<ToolDef> {
     let at = v.iter().position(|t| t.name == "clear_drawing").map_or(v.len(), |i| i + 1);
     v.splice(at..at, crate::canvas_tools::list().into_iter().chain(crate::image_tools::list()).chain(crate::photo_tools::list()).chain(crate::character_tools::list()));
     let at = v.iter().position(|t| t.name == "set_light").map_or(v.len(), |i| i + 1);
-    v.splice(at..at, crate::light_tools::list());
+    v.splice(at..at, crate::light_tools::list().into_iter().chain(crate::flare_tools::list()));
     let at = v.iter().position(|t| t.name == "remove_mask").map_or(v.len(), |i| i + 1);
     v.splice(at..at, crate::roto_tools::list());
     v.extend(crate::sound_tools::list());
@@ -129,6 +131,7 @@ fn base_list() -> Vec<ToolDef> {
         tool("delete_clips", "Remove clips. ripple:true closes the gap.", json!({ "clips": json!({ "type": "array", "items": { "type": "string" } }), "ripple": b("Pull later clips left") }), &["clips"]),
         tool("set_property", "Set an animatable value (path from get_clip's properties, e.g. transform.scale, transform.opacity, crop.left, color.exposure, effects.0.params.2). keyframe:true (or a value that's already animated) sets a keyframe at `at`; otherwise sets the constant value.", json!({ "clip": clip.clone(), "property": s("Value path"), "value": n("New value"), "at": t("Sequence time of the keyframe; default the playhead"), "keyframe": b("Animate: add/update a keyframe"), "curve": curve.clone() }), &["clip", "property", "value"]),
         tool("remove_keyframe", "Delete a value's keyframe at a time (all its keyframes with all:true, keeping the value there).", json!({ "clip": clip.clone(), "property": s("Value path"), "at": t("Sequence time; default the playhead"), "all": b("Remove the animation") }), &["clip", "property"]),
+        tool("move_keyframe", "Move a keyframe to another time, with its value and curve (as dragging its diamond on the timeline does). Give `property` for one value, `mask` for a mask's shape, or neither for all of the clip's values that have a keyframe at `at`. One of the same value already at `to` is replaced. `to` must be inside the clip. E.g. {\"clip\":\"Rectangle\",\"at\":\"1s\",\"to\":\"2.5s\"}.", json!({ "clip": clip.clone(), "at": t("Sequence time it is at"), "to": t("Sequence time to move it to"), "property": s("Value path; only this value's keyframe"), "mask": s("Mask id or name: its shape's keyframe") }), &["clip", "at", "to"]),
         tool("set_curve", "Shape how a value moves from the keyframe at/before `at` to the next keyframe (each stretch between keyframes has its own curve, as in the Graph tab). Give `property` for a number value, or `mask` for a mask's shape (path morph). Overshooting curves (progress above 1) make bouncy motion.", json!({ "clip": clip.clone(), "property": s("Value path"), "mask": s("Mask id or name: curve its path morph instead"), "at": t("A sequence time within the stretch; default the playhead"), "curve": curve }), &["clip", "curve"]),
         tool("add_mask", "Cut a clip to a shape: points of a closed path in the clip's layer pixels (around its center). Anything outside is hidden (inside, with invert). Points may be [x,y] or {\"pos\":[x,y],\"in\":[dx,dy],\"out\":[dx,dy]} for curves.", json!({ "clip": clip.clone(), "points": json!({ "type": "array", "description": "At least 3 points" }), "name": s("Default \"Mask N\""), "feather": n("Soft edge px"), "invert": b("Hide the inside instead") }), &["clip", "points"]),
         tool("set_mask_path", "Replace a mask's points; with keyframe:true it becomes a keyframe at `at` (same number of points in every keyframe makes it morph).", json!({ "clip": clip.clone(), "mask": s("Mask id or name"), "points": json!({ "type": "array" }), "at": t("Default the playhead"), "keyframe": b("Animate the path") }), &["clip", "mask", "points"]),
@@ -755,8 +758,8 @@ const ANIMATION_TOOLS: [&str; 33] = [
 const FRAME_TOOLS: [&str; 8] = ["get_animation", "set_animation", "add_frame", "set_frame", "delete_frame", "set_onion", "add_sound", "remove_sound"];
 /// Tools that work on the video edit's sequence. The rest (projects, media, undo,
 /// playhead, snapshot, export...) work on whichever sequence is open.
-const EDIT_TOOLS: [&str; 37] = [
-    "set_light", "make_light_map", "get_clip", "add_media_clip", "add_title", "add_shape", "add_solid", "update_clip", "move_clip", "trim_clip", "split", "delete_clips", "set_property", "remove_keyframe", "set_curve", "add_mask",
+const EDIT_TOOLS: [&str; 39] = [
+    "set_light", "set_flare", "make_light_map", "get_clip", "add_media_clip", "add_title", "add_shape", "add_solid", "update_clip", "move_clip", "trim_clip", "split", "delete_clips", "set_property", "remove_keyframe", "move_keyframe", "set_curve", "add_mask",
     "set_mask_path", "remove_mask", "rotoscope", "edit_rotoscope", "add_effect", "set_transition", "add_track", "update_track", "remove_track", "set_sequence", "add_marker", "remove_marker", "set_in_out", "select",
     "add_adjustment_layer", "duplicate_clips", "copy_look", "set_speed", "freeze_frame", "import_subtitles", "export_subtitles",
 ];
@@ -1236,6 +1239,26 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Result<Value, String>
             })?;
             Ok(json!({ "removed": true }))
         }
+        "move_keyframe" => {
+            let mut c = clip_of(h, args, "clip")?;
+            let at = time_arg(h, args, "at")?.ok_or("`at` is missing")?;
+            let to = time_arg(h, args, "to")?.ok_or("`to` is missing")?;
+            if to < c.start || to >= c.end() {
+                return Err(format!("`to` is outside the clip, which runs from frame {} to {}", c.start, c.end() - 1));
+            }
+            let (from, rel) = (at - c.start, to - c.start);
+            let none = || format!("no keyframe at frame {at} (get_clip lists them)");
+            if let Some(path) = get(args, "property").and_then(Value::as_str).map(str::to_string) {
+                edit_param(h, c, &path, |p, _| p.move_key(from, rel).then_some(()).ok_or_else(none))?;
+            } else {
+                let mask = get(args, "mask").and_then(Value::as_str).map(|k| mask_of(&c, k)).transpose()?;
+                if !c.move_keys(mask, from, rel) {
+                    return Err(none());
+                }
+                apply(h, Edit::ReplaceClip { clip: c })?;
+            }
+            Ok(json!({ "moved_to": to }))
+        }
         "set_curve" => {
             let mut c = clip_of(h, args, "clip")?;
             let at = time_arg(h, args, "at")?.unwrap_or(h.playhead());
@@ -1331,6 +1354,7 @@ pub fn call(h: &mut dyn Host, name: &str, args: &Value) -> Result<Value, String>
             }))
         }
         "set_light" => set_light(h, args),
+        crate::flare_tools::NAME => crate::flare_tools::call(h, args),
         crate::light_tools::NAME => crate::light_tools::call(h, args),
         crate::encore_tools::NAME => crate::encore_tools::call(h, args),
         _ if crate::roto_tools::is(name) => crate::roto_tools::call(h, name, args),
@@ -3092,6 +3116,19 @@ mod tests {
         call_ok(&mut h, "set_curve", json!({ "clip": "Hero", "mask": "Mask 1", "at": 40, "curve": [0.3, 1.6, 0.6, 1.0] }));
         let hero = h.project.sequences[0].tracks.iter().flat_map(|t| &t.clips).find(|c| c.name == "Hero").unwrap().clone();
         assert!(matches!(hero.masks[0].path.keys[0].ease, Ease::Bezier(_)));
+        // Keyframes go to another time: one value's, a mask's, or all at that time.
+        let times = |h: &Session| {
+            let c = h.project.sequences[0].tracks.iter().flat_map(|t| &t.clips).find(|c| c.name == "Hero").unwrap();
+            (c.transform.scale.keys.iter().map(|k| k.at).collect::<Vec<_>>(), c.masks[0].path.keys.iter().map(|k| k.at).collect::<Vec<_>>())
+        };
+        assert_eq!(times(&h), (vec![0, 30], vec![0, 30]));
+        call_ok(&mut h, "move_keyframe", json!({ "clip": "Hero", "mask": "Mask 1", "at": "2s", "to": 80 }));
+        call_ok(&mut h, "move_keyframe", json!({ "clip": "Hero", "property": "transform.scale", "at": "2s", "to": "1.5s" }));
+        assert_eq!(times(&h), (vec![0, 15], vec![0, 50]));
+        call_ok(&mut h, "move_keyframe", json!({ "clip": "Hero", "at": 45, "to": "2s" }));
+        assert_eq!(times(&h), (vec![0, 30], vec![0, 50]));
+        assert!(call(&mut h, "move_keyframe", &json!({ "clip": "Hero", "at": 41, "to": 50 })).unwrap_err().contains("no keyframe"));
+        assert!(call(&mut h, "move_keyframe", &json!({ "clip": "Hero", "at": 60, "to": 90 })).unwrap_err().contains("outside"));
         // Shape Morph: a square that bounces into a circle.
         let sq = call_ok(&mut h, "add_shape", json!({ "kind": "rectangle", "width": 300, "height": 300, "start": 0, "duration": 60, "track": "V3" }));
         let sq = sq["id"].as_str().unwrap().to_string();
@@ -3191,7 +3228,7 @@ mod tests {
         if !halos_media::ffmpeg::available() {
             return;
         }
-        let dir = std::env::temp_dir().join(format!("halos-agent-audio-{}", std::process::id()));
+        let dir = halos_scratch::dir().join(format!("halos-agent-audio-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let wav = dir.join("tone.wav");
         halos_audio::tone_wav(&wav, 2.0, 0.5);
@@ -3241,7 +3278,7 @@ mod tests {
         if !halos_media::ffmpeg::available() {
             return;
         }
-        let dir = std::env::temp_dir().join(format!("halos-agent-export-{}", std::process::id()));
+        let dir = halos_scratch::dir().join(format!("halos-agent-export-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let wav = dir.join("tone.wav");
         halos_audio::tone_wav(&wav, 2.0, 0.5);
@@ -3257,7 +3294,7 @@ mod tests {
 
     #[test]
     fn headless_projects_save_and_open() {
-        let dir = std::env::temp_dir().join(format!("halos-agent-{}", std::process::id()));
+        let dir = halos_scratch::dir().join(format!("halos-agent-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let png = dir.join("pic.png");
         image::RgbaImage::from_pixel(8, 6, image::Rgba([1, 2, 3, 255])).save(&png).unwrap();
@@ -3329,7 +3366,7 @@ mod tests {
         if !halos_media::ffmpeg::available() {
             return;
         }
-        let dir = std::env::temp_dir().join(format!("halos-agent-replace-{}", std::process::id()));
+        let dir = halos_scratch::dir().join(format!("halos-agent-replace-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let save = |name: &str, w, h| {
             let p = dir.join(name);
@@ -3476,7 +3513,7 @@ mod tests {
         let mut h = Session::default().with_brushes(halos_core::BrushLibrary::default());
         call_ok(&mut h, "set_animation", json!({ "size": [640, 360] }));
         // A black bar on white as the tip.
-        let png = std::env::temp_dir().join(format!("halos-tip-{}.png", std::process::id()));
+        let png = halos_scratch::dir().join(format!("halos-tip-{}.png", std::process::id()));
         let mut img = image::RgbaImage::from_pixel(40, 40, image::Rgba([255, 255, 255, 255]));
         for y in 16..24 {
             for x in 4..36 {
@@ -3601,7 +3638,7 @@ mod tests {
         if !halos_media::ffmpeg::available() {
             return;
         }
-        let dir = std::env::temp_dir().join(format!("halos-agent-anim-audio-{}", std::process::id()));
+        let dir = halos_scratch::dir().join(format!("halos-agent-anim-audio-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let wav = dir.join("beat.wav");
         halos_audio::tone_wav(&wav, 1.0, 0.5);
@@ -3682,7 +3719,7 @@ mod tests {
         assert!(call(&mut h, "set_background", &json!({ "texture": "kraft", "color": [1, 2, 3] })).is_err(), "one at a time");
 
         // A picture of its own: red left half, green right half.
-        let dir = std::env::temp_dir().join(format!("halos-agent-bg-{}", std::process::id()));
+        let dir = halos_scratch::dir().join(format!("halos-agent-bg-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("halves.png");
         image::RgbImage::from_fn(40, 20, |x, _| if x < 20 { image::Rgb([220, 30, 30]) } else { image::Rgb([30, 200, 60]) }).save(&file).unwrap();
@@ -3806,6 +3843,40 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_can_put_an_optical_flare_on_a_clip() {
+        use halos_effects::flare::{self, p};
+        let mut h = Session::default();
+        // For the whole scene, as the description says: on an adjustment layer.
+        call_ok(&mut h, "add_solid", json!({ "color": [10, 12, 30], "start": 0, "duration": "4s" }));
+        let a = call_ok(&mut h, "add_adjustment_layer", json!({ "start": 0, "duration": "4s" }))["id"].as_str().unwrap().to_string();
+        let fx = |h: &Session| h.project.sequences[0].find_clip(parse_id(&a).unwrap()).unwrap().1.effects.clone();
+        let r = call_ok(&mut h, "set_flare", json!({ "clip": a, "x": 22, "y": 18 }));
+        assert_eq!((r["added"].clone(), r["look"].clone(), r["light"]["x"].clone()), (json!(true), json!("warm_sun"), json!(22.0)));
+        // A look with a change of its own; where and how bright it is stays.
+        let r = call_ok(&mut h, "set_flare", json!({ "clip": a, "look": "blue_streak", "ghosts": 0, "brightness": 140 }));
+        assert_eq!((r["added"].clone(), r["look"].clone(), r["light"]["ghosts"].clone(), fx(&h).len()), (json!(false), json!("custom"), json!(0.0), 1));
+        let e = &fx(&h)[0];
+        assert_eq!((e.kind.as_str(), e.params[p::X].value, e.params[p::BRIGHTNESS].value, e.params[p::COLOR + 2].value), (flare::ID, 22.0, 140.0, 255.0));
+        assert_eq!(call_ok(&mut h, "set_flare", json!({ "clip": a, "look": "Old Lens" }))["look"], "old_lens");
+        // It sweeps across with keyframes, one undo step each.
+        call_ok(&mut h, "set_flare", json!({ "clip": a, "x": -10, "at": 0, "keyframe": true }));
+        let r = call_ok(&mut h, "set_flare", json!({ "clip": a, "x": 70, "at": "2s", "keyframe": true }));
+        assert_eq!((r["params"][p::X]["keyframed"].clone(), r["params"][p::Y]["keyframed"].clone()), (json!(true), json!(false)));
+        let x = &fx(&h)[0].params[p::X];
+        assert!(x.at(0.0) == -10.0 && (x.at(30.0) - 30.0).abs() < 15.0, "{}", x.at(30.0));
+        call_ok(&mut h, "undo", json!({}));
+        assert_eq!(fx(&h)[0].params[p::X].at(60.0), -10.0);
+        // What can't be is said clearly.
+        assert!(call(&mut h, "set_flare", &json!({ "clip": a, "size": 900 })).unwrap_err().contains("5 to 400"));
+        assert!(call(&mut h, "set_flare", &json!({ "clip": a, "look": "disco" })).unwrap_err().contains("starburst"));
+        assert_eq!(call_ok(&mut h, "set_flare", json!({ "clip": a, "on": false }))["on"], false);
+        call_ok(&mut h, "set_flare", json!({ "clip": a, "remove": true }));
+        assert!(fx(&h).is_empty() && call(&mut h, "set_flare", &json!({ "clip": a, "remove": true })).is_err());
+        // It is an ordinary effect too.
+        assert_eq!(call_ok(&mut h, "add_effect", json!({ "clip": a, "effect": "optical_flare" }))["drawn"], true);
+    }
+
+    #[test]
     fn an_agent_can_cut_retime_and_grade() {
         let mut h = Session::default();
         let mut m = MediaItem::new("run.mp4", "run.mp4", MediaKind::Video, "");
@@ -3875,7 +3946,7 @@ mod tests {
         let t = h.project.sequences[0].tracks.last().unwrap().clone();
         assert_eq!(t.clips.iter().map(|c| (c.start, c.end())).collect::<Vec<_>>(), [(30, 90), (120, 165)]);
         assert!(matches!(&t.clips[0].source, ClipSource::Title { text, style } if text == "Hello!" && style.size == 60.0));
-        let path = std::env::temp_dir().join(format!("halos-test-{}.srt", std::process::id()));
+        let path = halos_scratch::dir().join(format!("halos-test-{}.srt", std::process::id()));
         assert_eq!(call_ok(&mut h, "export_subtitles", json!({ "path": path }))["subtitles"], 2);
         let back = std::fs::read_to_string(&path).unwrap();
         std::fs::remove_file(&path).unwrap();

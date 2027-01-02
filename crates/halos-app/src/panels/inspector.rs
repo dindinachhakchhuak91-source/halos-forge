@@ -503,8 +503,12 @@ fn light_controls(ui: &mut egui::Ui, ed: &mut Editor, clip: &Clip, fx: &mut halo
         egui::ComboBox::from_id_salt(("fx_light_quality", fx.id)).selected_text(asked.name()).show_ui(ui, |ui| {
             for q in Quality::ALL {
                 let a = light::availability(q);
-                // One that only has to be downloaded can be picked; the button below gets it.
-                let r = ui.add_enabled(!matches!(a, Availability::NeedsGpu(_)), egui::Button::selectable(pick == q, q.name()));
+                // One that only has to be downloaded can be picked: below it is the download.
+                let mut b = egui::Button::selectable(pick == q, q.name());
+                if matches!(a, Availability::NeedsModel(_)) {
+                    b = b.shortcut_text(format!("{}  {}", icon::DOWNLOAD_SIMPLE, crate::encore::mb(crate::encore::left(if q == Quality::Detailed { halos_encore::Part::LightDetailed } else { halos_encore::Part::Light }))));
+                }
+                let r = ui.add_enabled(!matches!(a, Availability::NeedsGpu(_)), b);
                 if r.clicked() {
                     pick = q;
                 }
@@ -548,13 +552,13 @@ fn light_controls(ui: &mut egui::Ui, ed: &mut Editor, clip: &Clip, fx: &mut halo
             }
         } else if !matches!(clip.source, ClipSource::Media(_)) {
             ui.label(small("Only pictures and videos have AI maps. Shown as Standard.".into()));
+        } else if !whole && !crate::encore::offer(ui, if pick == Quality::Detailed { halos_encore::Part::LightDetailed } else { halos_encore::Part::Light }, &format!("Download Advance Lighting, {}", pick.name())) {
+            ui.label(small("Shown as Standard until then.".into()));
         } else if !whole {
-            let mb = halos_normals::to_download(pick) / 1_000_000;
             row(ui, "", |ui| {
                 let busy = ed.light_job.is_some();
-                let name = if mb > 0 { format!("Get and Make Map, {mb} MB") } else if mapped { "Make Map Again".into() } else { "Make Map".into() };
+                let name = if mapped { "Make Map Again" } else { "Make Map" };
                 let r = ui.add_enabled(!busy, egui::Button::new(name)).on_disabled_hover_text("Another map is being made");
-                let r = if mb > 0 { r.on_hover_text("Gets this part of Halos Encore once, from huggingface.co and nuget.org. It then works without the internet") } else { r };
                 if r.clicked() {
                     want = Some(pick);
                 }
@@ -626,7 +630,11 @@ pub fn clip_effects(ui: &mut egui::Ui, ed: &mut Editor) {
                 if lighting {
                     map = light_controls(ui, ed, &clip, fx, rel).or(map);
                 }
-                for pi in 0..fx.params.len() {
+                let flare = fx.kind == halos_effects::flare::ID;
+                if flare {
+                    crate::panels::flare::controls(ui, fx, rel);
+                }
+                for pi in 0..if flare { 0 } else { fx.params.len() } {
                     // Advance Lighting draws its own Quality list, with what each needs.
                     if lighting && pi == halos_effects::light::p::QUALITY {
                         continue;

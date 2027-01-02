@@ -19,6 +19,7 @@ pub mod canvas_tools;
 pub mod character_tools;
 pub mod image_tools;
 pub mod encore_tools;
+pub mod flare_tools;
 pub mod light_tools;
 pub mod roto_tools;
 pub mod photo_tools;

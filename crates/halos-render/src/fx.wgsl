@@ -198,6 +198,111 @@ fn light_height(p: vec2f) -> f32 {
     return rise * P(12) * u.scale + l * P(13) / 100.0 * 8.0 * u.scale;
 }
 
+// Optical Flare (same math as halos_effects::flare::light_at; P0.. are its `setup`).
+fn around(i: f32, m: f32) -> u32 { return u32(i - m * floor((i + 0.5) / m)); }
+fn ring_noise(x: f32, m: f32, seed: u32) -> f32 {
+    let i = floor(x);
+    let f = x - i;
+    return mix(rand01(around(i, m), seed, 5u), rand01(around(i + 1.0, m), seed, 5u), f * f * (3.0 - 2.0 * f));
+}
+fn flare_ghost(d: vec2f, a: vec2f, px: f32, t: f32, size: f32, strength: f32, rim: f32, tint: vec3f) -> vec3f {
+    let e = d - a * t;
+    let r = length(e);
+    let radius = size * sqrt(P(3));
+    if (r > radius * 1.25 + 3.0 * px) { return vec3f(0.0); }
+    let lean = 1.0 + 0.45 * dot(e, a) / (radius * max(length(a), 0.05));
+    let sector = 2.0 * PI / P(15);
+    // (Nothing has an angle of its own in the very middle.)
+    let ang = atan2(e.y, select(e.x, 1e-9, r < 1e-9)) - P(12) + PI;
+    let fold = rem(ang, sector) - sector / 2.0;
+    let flat_ = r * cos(fold) / (radius * cos(sector / 2.0));
+    let dist = mix(flat_, r / radius, 0.3);
+    let soft = 0.05 + 1.5 * px / radius;
+    let f = P(16) * 0.05;
+    let x = vec3f(dist) / vec3f(1.0 + f, 1.0, 1.0 - f);
+    let even = 0.55 + 0.45 * x * x;
+    let edge = 0.16 + 0.84 * smoothstep(vec3f(0.7), vec3f(1.0), x);
+    let body = (1.0 - smoothstep(vec3f(1.0 - soft), vec3f(1.0 + soft), x)) * mix(even, edge, rim);
+    return body * tint * (0.45 + 0.55 * vec3f(P(4), P(5), P(6))) * strength * max(lean, 0.0);
+}
+fn flare_line(y: f32, w0: f32, w: f32) -> f32 {
+    let q = y / w;
+    return w0 / w / (1.0 + q * q);
+}
+fn flare_ray(i: f32, off: f32, r: f32, px: f32, fr: vec3f) -> vec3f {
+    let h = rand01(around(i, P(13)), u32(P(13)), 3u);
+    let side = abs(r * sin(off * 2.0 * PI / P(13)));
+    let long = (0.55 + 0.45 * h) * P(3);
+    let w0 = 0.0045 * P(3) / (1.0 + r / (0.16 * long));
+    let w = sqrt(w0 * w0 + px * px);
+    let near = 1.0 - abs(off);
+    return exp(-side / w) * w0 / w * near * near * (0.5 + 0.5 * h) * exp(-r / (0.17 * long * (1.0 + 0.45 * fr)));
+}
+fn flare_light(p: vec2f) -> vec3f {
+    let reach = P(2);
+    let s = P(3);
+    let col = vec3f(P(4), P(5), P(6));
+    let pale = mix(col, vec3f(1.0), 0.3);
+    let deep = mix(col, col * col, 0.8);
+    let px = 0.6 / reach;
+    let d = (p - vec2f(P(0), P(1))) / reach;
+    let r = length(d);
+    let angle = atan2(d.y, select(d.x, 1e-9, r < 1e-9));
+    let fr = vec3f(P(16), 0.0, -P(16));
+    var e = vec3f(0.0);
+    if (P(7) > 0.0) {
+        let q = r * r / (0.0004 * s * s + px * px);
+        let b = r / (0.042 * s);
+        e += P(7) * (9.0 * exp(-q) + pale * 2.2 / (1.0 + b * b) * exp(-r / (0.5 * s)) + deep * 0.5 * exp(-r / (0.26 * s)));
+    }
+    if (P(8) > 0.0) {
+        let turn = (angle - P(12)) / (2.0 * PI);
+        let f = turn * P(13);
+        let i = floor(f);
+        e += P(8) * 3.0 * pale * (flare_ray(i, f - i, r, px, fr) + flare_ray(i + 1.0, f - i - 1.0, r, px, fr));
+        let n = 0.6 * ring_noise(turn * 233.0 + P(18) * 23.0, 233.0, 1u) + 0.4 * ring_noise(turn * 97.0 - P(18) * 11.0, 97.0, 2u);
+        e += min(P(8), 0.7) * 1.3 * n * n * n * n * exp(-r / (0.14 * s)) * pale;
+    }
+    if (P(9) > 0.0) {
+        let k = vec2f(cos(P(12)), sin(P(12)));
+        let x = abs(dot(d, k));
+        let y = d.y * k.x - d.x * k.y;
+        let long = 0.34 * s * P(14);
+        let w0 = 0.0042 * sqrt(s) / (1.0 + x / (1.6 * long));
+        let w = sqrt(w0 * w0 + px * px);
+        let haze = 0.1 * exp(-abs(y) / (0.02 * s));
+        let side = 0.16 * flare_line(y - 0.013 * s, w0, w) + 0.1 * flare_line(y + 0.019 * s, w0, w);
+        let way = long * (1.0 - 0.35 * fr);
+        let fall = exp(-x / way);
+        e += P(9) * (mix(pale, deep, sstep(0.0, long, x)) * flare_line(y, w0, w) * 2.0 * fall + deep * (haze * fall + side * exp(-x / (0.5 * way))));
+    }
+    let a = (vec2f(P(0), P(1)) - u.size * 0.5) / reach;
+    if (P(10) > 0.0) {
+        let away = length(a);
+        let face = dot(d, a) / max(r * away, 1e-4);
+        let arc = mix(1.0, 0.5 + 0.5 * face, min(away * 1.6, 1.0));
+        let worn = 0.55 + 0.45 * ring_noise(angle / (2.0 * PI) * 53.0 + P(18) * 7.0, 53.0, 4u);
+        let ring = 0.36 * s * (1.0 + 0.055 * fr);
+        let q = (r - ring) / (select(vec3f(0.02 * s), vec3f(0.05 * s), vec3f(r) < ring) + px);
+        e += P(10) * 0.2 * arc * worn * exp(-q * q) * (0.4 + 0.6 * col);
+    }
+    if (P(11) > 0.0) {
+        let c = (p - u.size * 0.5) / reach;
+        var g = flare_ghost(c, a, px, 0.66, 0.030, 0.30, 0.0, vec3f(1.0, 0.72, 0.40));
+        g += flare_ghost(c, a, px, 0.43, 0.014, 0.60, 0.0, vec3f(0.65, 1.0, 0.85));
+        g += flare_ghost(c, a, px, 0.24, 0.052, 0.16, 1.0, vec3f(0.55, 0.75, 1.0));
+        g += flare_ghost(c, a, px, -0.20, 0.022, 0.42, 0.0, vec3f(1.0, 0.62, 0.35));
+        g += flare_ghost(c, a, px, -0.36, 0.062, 0.17, 0.0, vec3f(0.50, 1.0, 0.70));
+        g += flare_ghost(c, a, px, -0.52, 0.034, 0.30, 0.3, vec3f(0.60, 0.70, 1.0));
+        g += flare_ghost(c, a, px, -0.74, 0.098, 0.13, 0.4, vec3f(1.0, 0.58, 0.42));
+        g += flare_ghost(c, a, px, -0.90, 0.018, 0.50, 0.0, vec3f(0.55, 0.95, 1.0));
+        g += flare_ghost(c, a, px, -1.12, 0.130, 0.15, 0.8, vec3f(0.55, 1.0, 0.75));
+        g += flare_ghost(c, a, px, -1.45, 0.210, 0.12, 1.0, vec3f(0.80, 0.55, 1.0));
+        e += g * P(11);
+    }
+    return 1.0 - exp(-e * P(17));
+}
+
 fn catmull(p0: vec2f, p1: vec2f, p2: vec2f, p3: vec2f, t: f32, smooth_: f32) -> vec2f {
     let t2 = t * t; let t3 = t2 * t;
     let k = 0.5 * (2.0 * p1 + (p2 - p0) * t + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2 + (3.0 * p1 - p0 - 3.0 * p2 + p3) * t3);
@@ -504,6 +609,14 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
             let spec = pow(max(dot(n, normalize(l + vec3f(0.0, 0.0, 1.0))), 0.0), 32.0) * P(14) / 100.0;
             let col = vec3f(P(5), P(6), P(7)) / 255.0;
             return vec4f(clamp(x.rgb * (P(10) / 100.0 + col * att * diff) + x.a * col * att * spec, vec3f(0.0), vec3f(x.a)), x.a);
+        }
+        case 61: {
+            // Optical Flare: light over the picture, its opacity untouched, so where the
+            // picture is see-through the light is added to what is below.
+            let x = textureLoad(a, vec2i(p), 0);
+            let l = flare_light(p);
+            let n = (rand01(u32(p.x), u32(p.y), 9u) - 0.5) / 255.0;
+            return vec4f(x.rgb + clamp(l + n * min(l * 40.0, vec3f(1.0)), vec3f(0.0), vec3f(1.0)) * max(1.0 - x.rgb, vec3f(0.0)), x.a);
         }
         // ---- Transitions from a to b at P7
         case 70: { return mix(textureLoad(a, vec2i(p), 0), textureLoad(b, vec2i(p), 0), P(7)); }

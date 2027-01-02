@@ -358,6 +358,13 @@ impl Fx {
                 self.run(enc, 59, [&src, &b, &b], None, size, v, cx)
             }
             halos_effects::light::ID => self.light(enc, &src, None, v, cx),
+            halos_effects::flare::ID => {
+                let layer = halos_effects::light::Layer { center: cx.layer.center, half_w: cx.layer.half_w, half_h: cx.layer.half_h };
+                match halos_effects::flare::setup(v, cx.seconds, layer, [size.0 as f32, size.1 as f32]) {
+                    Some(u) => self.run(enc, 61, [&src, &src, &src], None, size, &u, cx),
+                    None => src,
+                }
+            }
             "curves" => {
                 let pts = [p(1), p(2), p(3), p(4), p(5)].map(|x| x / 100.0);
                 let key = self.lut_for(hash_floats(1, &pts), || ([256, 1, 1], color::curve_lut(pts).into_iter().map(|y| [y; 3]).collect()));

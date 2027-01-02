@@ -516,7 +516,7 @@ mod tests {
         ok(&mut h, "adjust_drawing", json!({ "adjustment": "reduce_colors", "settings": { "Colors": 2 } }));
         assert_eq!(ok(&mut h, "get_image", json!({ "pixels": true }))["colors"].as_object().unwrap().len(), 2);
 
-        let dir = std::env::temp_dir().join(format!("halos-image-{}", std::process::id()));
+        let dir = halos_scratch::dir().join(format!("halos-image-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = |n: &str| dir.join(n).to_string_lossy().into_owned();
         assert_eq!(ok(&mut h, "save_image", json!({ "path": p("a.png"), "scale": 8 }))["size"], json!([64, 48]));

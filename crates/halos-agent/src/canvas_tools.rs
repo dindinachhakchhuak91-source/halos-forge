@@ -853,7 +853,7 @@ mod tests {
     #[test]
     fn pictures_text_canvas_and_files() {
         let mut h = canvas();
-        let dir = std::env::temp_dir().join(format!("halos-canvas-{}", std::process::id()));
+        let dir = halos_scratch::dir().join(format!("halos-canvas-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let pic = dir.join("half.png");
         image::RgbaImage::from_fn(80, 40, |x, _| if x < 40 { image::Rgba([10, 90, 200, 255]) } else { image::Rgba([250, 180, 0, 255]) }).save(&pic).unwrap();

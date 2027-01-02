@@ -879,10 +879,10 @@ mod tests {
             return;
         }
         let mut h = sample();
-        assert_eq!(crate::tools::list().len(), 146, "the number AI.md gives");
+        assert_eq!(crate::tools::list().len(), 148, "the number AI.md gives");
         assert!(call(&mut h, "character_talk", &json!({ "sound": true })).unwrap_err().contains("add_sound"));
         // Half a second of tone, half a second of nothing.
-        let path = std::env::temp_dir().join(format!("halos-lips-{}.wav", std::process::id()));
+        let path = halos_scratch::dir().join(format!("halos-lips-{}.wav", std::process::id()));
         assert!(halos_media::ffmpeg::command("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=300:d=0.5", "-af", "apad=whole_dur=1"]).arg(&path).status().unwrap().success());
         ok(&mut h, "import_media", json!({ "paths": [path] }));
         let id = h.project().media.last().unwrap().id;
@@ -902,7 +902,7 @@ mod tests {
         }
         let mut h = sample();
         ok(&mut h, "set_character", json!({ "length": 6 }));
-        let path = std::env::temp_dir().join(format!("halos-cast-{}.mov", std::process::id()));
+        let path = halos_scratch::dir().join(format!("halos-cast-{}.mov", std::process::id()));
         let v = ok(&mut h, "use_character", json!({ "in": "video", "path": path, "start": 10 }));
         assert_eq!(v["path"], json!(path.to_string_lossy()));
         assert_eq!(seq(&h).kind, SeqKind::Edit);

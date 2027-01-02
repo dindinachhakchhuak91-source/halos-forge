@@ -377,7 +377,7 @@ mod tests {
         if !halos_media::ffmpeg::available() {
             return;
         }
-        let dir = std::env::temp_dir().join(format!("halos-gif-test-{}", std::process::id()));
+        let dir = halos_scratch::dir().join(format!("halos-gif-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let make = |name: &str, extra: &[&str]| {
             let out = dir.join(name);

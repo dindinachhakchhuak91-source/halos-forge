@@ -125,7 +125,7 @@ impl Bench {
         cam.app.workspace = Workspace::VideoEdit;
         // No sound card: these play silently.
         cam.app.audio_failed = true;
-        let dir = std::env::temp_dir().join(format!("halos-soak-{name}"));
+        let dir = halos_scratch::dir().join(format!("halos-soak-{name}"));
         std::fs::create_dir_all(&dir).unwrap();
         Bench { cam, target: None, times: Vec::new(), again: Duration::MAX, dir }
     }

@@ -3,7 +3,7 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 
 use sha2::{Digest, Sha256};
 
@@ -38,8 +38,17 @@ pub const RUNTIME: Download = Download {
     size: 6_039_111,
     sha256: "e7eedec6a6f26dc39dc948276a75ef6d2bee3fff944d874ceed0bbd3b97bff40",
 };
-/// Downloads files, each into its folder.
+
+/// Downloads those of the files that aren't there yet, each into its folder. One call at a time, in all the Halos that run:
+/// the models share files, and two that write the same one would spoil it.
 pub fn fetch_all(files: &[(PathBuf, &Download)], at: Progress) -> Result<(), String> {
+    let held = crate::turn::held("get")?;
+    while held.try_lock().is_err() {
+        at(0.0)?;
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    // Only now: another download may have brought some of them.
+    let files: Vec<_> = files.iter().filter(|(dir, p)| !dir.join(p.file).is_file()).collect();
     let all = files.iter().map(|(_, p)| p.size).sum::<u64>().max(1) as f64;
     let mut done = 0u64;
     for (dir, p) in files {
@@ -60,16 +69,6 @@ fn quiet(c: &mut Command) -> &mut Command {
     c
 }
 
-/// Ends the download when it goes out of use before it is done.
-struct Running(Child);
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 fn fetch(p: &Download, dir: &Path, at: &dyn Fn(u64) -> Result<(), String>) -> Result<(), String> {
     let tmp = dir.join(format!("{}.part", p.file));
     let have = || std::fs::metadata(&tmp).map_or(0, |m| m.len());
@@ -86,9 +85,10 @@ fn fetch(p: &Download, dir: &Path, at: &dyn Fn(u64) -> Result<(), String>) -> Re
             None => c.args(["-C", "-"]),
         };
         c.arg("-o").arg(&tmp).arg(p.url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-        let mut run = Running(quiet(&mut c).spawn().map_err(|e| format!("Can't download: {e}"))?);
+        // Ends with Halos: what it left would go on writing the file that the next try goes on with.
+        let mut run = crate::Held::new(quiet(&mut c).spawn().map_err(|e| format!("Can't download: {e}"))?);
         let ok = loop {
-            if let Some(s) = run.0.try_wait().map_err(|e| e.to_string())? {
+            if let Some(s) = run.child.try_wait().map_err(|e| e.to_string())? {
                 break s.success();
             }
             at(have())?;
@@ -98,7 +98,7 @@ fn fetch(p: &Download, dir: &Path, at: &dyn Fn(u64) -> Result<(), String>) -> Re
             break;
         }
         why.clear();
-        let _ = run.0.stderr.take().map(|mut e| e.read_to_string(&mut why));
+        let _ = run.child.stderr.take().map(|mut e| e.read_to_string(&mut why));
         at(have())?;
         std::thread::sleep(std::time::Duration::from_secs(1));
     }

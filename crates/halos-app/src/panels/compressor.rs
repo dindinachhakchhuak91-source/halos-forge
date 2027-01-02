@@ -578,7 +578,7 @@ mod tests {
         if !halos_media::ffmpeg::available() {
             return;
         }
-        let dir = std::env::temp_dir().join(format!("halos-app-send-{}", std::process::id()));
+        let dir = halos_scratch::dir().join(format!("halos-app-send-{}", std::process::id()));
         let out = dir.join("out");
         std::fs::create_dir_all(&out).unwrap();
         let png = dir.join("logo.png");

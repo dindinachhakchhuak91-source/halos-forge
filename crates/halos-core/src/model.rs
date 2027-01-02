@@ -826,6 +826,15 @@ impl Clip {
         v
     }
 
+    /// Moves the keyframes at `from` to `to` (relative to the clip start): those of all its
+    /// values, or the one of a mask's path. False if there are none.
+    pub fn move_keys(&mut self, mask: Option<Id>, from: Frame, to: Frame) -> bool {
+        match mask {
+            Some(id) => self.masks.iter_mut().find(|m| m.id == id).is_some_and(|m| m.path.move_key(from, to)),
+            None => self.params_mut().into_iter().fold(false, |any, p| p.move_key(from, to) || any),
+        }
+    }
+
     /// Moves every keyframe by `delta` frames (keyframes are relative to the clip start).
     pub fn shift_keys(&mut self, delta: Frame) {
         if delta == 0 {

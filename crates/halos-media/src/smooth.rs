@@ -805,7 +805,7 @@ mod tests {
         if !crate::ffmpeg::available() {
             return;
         }
-        let path = std::env::temp_dir().join(format!("halos-smooth-{name}-{}.mkv", std::process::id()));
+        let path = halos_scratch::dir().join(format!("halos-smooth-{name}-{}.mkv", std::process::id()));
         let mut child = crate::ffmpeg::command("ffmpeg")
             .args(["-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{W}x{H}"), "-r", "30", "-i", "pipe:0", "-c:v", "ffv1", "-pix_fmt", "bgr0"])
             .arg(&path)

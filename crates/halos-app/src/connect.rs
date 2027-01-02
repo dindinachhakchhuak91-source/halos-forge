@@ -273,7 +273,7 @@ mod tests {
 
     #[test]
     fn apps_are_connected_and_the_rest_of_their_settings_stays() {
-        let dir = std::env::temp_dir().join(format!("halos-connect-{}", std::process::id()));
+        let dir = halos_scratch::dir().join(format!("halos-connect-{}", std::process::id()));
         let f = Folders { home: dir.join("home"), roaming: dir.join("roaming"), local: dir.join("local") };
         let exe = Path::new(r"C:\Apps\Halos Forge\halos-mcp.exe");
         assert!(App::ALL.iter().all(|a| a.state(&f, exe) == State::Missing));

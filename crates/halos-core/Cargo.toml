@@ -16,4 +16,5 @@ serde = { version = "1.0.230", features = ["derive", "rc"] }
 uuid = { version = "1.29.3", features = ["v4", "serde"] }
 
 [dev-dependencies]
+halos-scratch = { path = "../halos-scratch" }
 serde_json = "1"

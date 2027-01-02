@@ -1780,7 +1780,7 @@ mod tests {
         let v = talking();
         let x = [quiet(0.2), v.iter().enumerate().map(|(i, s)| { let n = crate::filters::noise(i as u64) * 0.004; [s[0] * 0.2 + n, s[1] * 0.2 + n] }).collect(), quiet(2.0)].concat();
         let file = PathBuf::from(as_file(&x));
-        let out = std::env::temp_dir().join(format!("halos-batch-{}", std::process::id()));
+        let out = halos_scratch::dir().join(format!("halos-batch-{}", std::process::id()));
         std::fs::create_dir_all(&out).unwrap();
         let w = Work::default();
         let s = batch(&file, &[0, 1, 2, 3, 4, 5], 1, &save::Save { format: 1, ..Default::default() }, &out, &w).unwrap();

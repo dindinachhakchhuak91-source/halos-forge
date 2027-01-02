@@ -819,7 +819,7 @@ mod tests {
     impl Here {
         fn new() -> Here {
             static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-            let d = std::env::temp_dir().join(format!("halos-studio-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+            let d = halos_scratch::dir().join(format!("halos-studio-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
             std::fs::create_dir_all(&d).unwrap();
             Here(d, Media::new())
         }

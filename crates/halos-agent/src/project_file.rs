@@ -146,7 +146,7 @@ mod tests {
 
     #[test]
     fn saved_project_reads_its_media_from_inside() {
-        let dir = std::env::temp_dir().join(format!("halos-projfile-{}", std::process::id()));
+        let dir = halos_scratch::dir().join(format!("halos-projfile-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let png = dir.join("pic.png");
         image::RgbaImage::from_pixel(4, 3, image::Rgba([10, 200, 30, 255])).save(&png).unwrap();
@@ -194,7 +194,7 @@ mod tests {
         if !sample.is_file() || !halos_media::ffmpeg::available() {
             return;
         }
-        let dir = std::env::temp_dir().join(format!("halos-projvid-{}", std::process::id()));
+        let dir = halos_scratch::dir().join(format!("halos-projvid-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut p = Project::new("Video");
         p.media.push(MediaItem::new("bars.mp4", sample.to_string_lossy(), MediaKind::Video, ""));

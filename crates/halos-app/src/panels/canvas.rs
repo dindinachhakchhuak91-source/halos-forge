@@ -1233,6 +1233,8 @@ pub enum CanvasDrag {
     MovePoint { clip: Id, mask: Id, point: usize, key: u64 },
     /// Pulling out the curve handles of the point just placed with the pen.
     PenHandle { clip: Id, mask: Id, point: usize, key: u64 },
+    /// Moving the light of an Optical Flare: how far from its middle it was taken.
+    MoveFlare { clip: Id, effect: Id, grab: Vec2, key: u64 },
     /// Drawing a new shape: where it started, in sequence px.
     DrawShape { start: [f32; 2] },
 }
@@ -1341,6 +1343,62 @@ fn resized(clip: &Clip, handle: Handle, to: [f32; 2], xf: Xf, unit: f32, rel: Fr
         }
     }
     c
+}
+
+/// The box an effect's "percent across the clip" goes by, on screen: top left, top right,
+/// bottom left. The same box the compositor gives the shader.
+fn effect_box(ed: &Editor, frame: Rect, clip: &Clip, rel: f32, hits: &[Hit]) -> Option<[Pos2; 3]> {
+    Some(match &clip.source {
+        ClipSource::Shape { style, .. } => {
+            let (w, h, xf) = (style.width / 2.0, style.height / 2.0, layer_xf(ed, frame, clip, rel));
+            [[-w, -h], [w, -h], [-w, h]].map(|q| xf.to_screen(q))
+        }
+        ClipSource::Color { .. } | ClipSource::Adjustment => [frame.left_top(), frame.right_top(), frame.left_bottom()],
+        _ => {
+            let o = hits.iter().find(|h| h.clip == clip.id).map(|h| &h.outline).filter(|o| o.len() == 4)?;
+            [o[0], o[1], o[3]]
+        }
+    })
+}
+
+/// The lights of a clip's Optical Flares that can be moved on the picture: (effect, place).
+fn flare_lights(ed: &Editor, frame: Rect, clip: &Clip, rel: f32, hits: &[Hit]) -> Vec<(Id, Pos2)> {
+    use halos_effects::flare::{self, p};
+    if !clip.effects.iter().any(|e| e.enabled && e.kind == flare::ID) || ed.picked_mask().is_some() {
+        return vec![];
+    }
+    let Some([o, r, d]) = effect_box(ed, frame, clip, rel, hits) else { return vec![] };
+    clip.effects
+        .iter()
+        .filter(|e| e.enabled && e.kind == flare::ID)
+        .map(|e| {
+            let v = crate::compositor::values(e, rel);
+            (e.id, o + (r - o) * (v[p::X] / 100.0) + (d - o) * (v[p::Y] / 100.0))
+        })
+        .collect()
+}
+
+fn flare_at(ed: &Editor, frame: Rect, clip: &Clip, rel: f32, hits: &[Hit], pos: Pos2) -> Option<(Id, Pos2)> {
+    flare_lights(ed, frame, clip, rel, hits).into_iter().rev().find(|(_, at)| at.distance(pos) <= GRAB + 4.0)
+}
+
+/// Puts a flare's light at `pos` (one undo step with the rest of the drag).
+fn move_flare(ed: &mut Editor, frame: Rect, hits: &[Hit], clip: Id, effect: Id, pos: Pos2, key: u64) {
+    use halos_effects::flare::p;
+    let Some((t, c)) = ed.seq().find_clip(clip) else { return };
+    if t.locked {
+        return;
+    }
+    let mut c = c.clone();
+    let rel = (ed.playhead_frame() - c.start).clamp(0, (c.duration - 1).max(0));
+    let Some([o, r, d]) = effect_box(ed, frame, &c, rel as f32, hits) else { return };
+    let (r, d, q) = (r - o, d - o, pos - o);
+    let Some(e) = c.effects.iter_mut().find(|e| e.id == effect && e.params.len() > p::Y) else { return };
+    for (i, v) in [(p::X, q.dot(r) / r.length_sq().max(1e-3)), (p::Y, q.dot(d) / d.length_sq().max(1e-3))] {
+        e.params[i].set_at(rel, ((v * 1000.0).round() / 10.0).clamp(-100.0, 200.0));
+    }
+    ed.status = format!("Light {:.0} %, {:.0} %", e.params[p::X].at(rel as f32), e.params[p::Y].at(rel as f32));
+    ed.edit_merging(Edit::ReplaceClip { clip: c }, Some(key));
 }
 
 /// The pointer over a handle: an arrow along the way it pulls.
@@ -1551,7 +1609,10 @@ pub fn interact(ui: &mut egui::Ui, ed: &mut Editor, frame: Rect, resp: &egui::Re
     if let (Some(drag), Some(pos)) = (ed.canvas_drag.clone(), pointer)
         && resp.dragged()
     {
-        dragging(ed, frame, drag, pos, shift);
+        match drag {
+            CanvasDrag::MoveFlare { clip, effect, grab, key } => move_flare(ed, frame, hits, clip, effect, pos + grab, key),
+            drag => dragging(ed, frame, drag, pos, shift),
+        }
     }
     if ed.canvas_tool == CanvasTool::Text
         && resp.clicked()
@@ -1583,7 +1644,14 @@ pub fn interact(ui: &mut egui::Ui, ed: &mut Editor, frame: Rect, resp: &egui::Re
                 }),
                 _ => None,
             };
-            if let Some((h, xf)) = over {
+            let light = match &ed.canvas_drag {
+                Some(CanvasDrag::MoveFlare { .. }) => true,
+                None if resp.hovered() && !ed.playing => pointer.is_some_and(|pos| editable_selected(ed).is_some_and(|(c, rel)| flare_at(ed, frame, &c, rel as f32, hits, pos).is_some())),
+                _ => false,
+            };
+            if light {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
+            } else if let Some((h, xf)) = over {
                 ui.ctx().set_cursor_icon(resize_cursor(h, xf));
             }
         }
@@ -1629,6 +1697,13 @@ fn press(ui: &egui::Ui, ed: &mut Editor, frame: Rect, hits: &[Hit], pos: Pos2) {
                 ed.status = "Mask closed — only what's inside it shows".into();
                 return;
             }
+        }
+        if ed.canvas_tool == CanvasTool::Select
+            && !ed.playing
+            && let Some((effect, at)) = flare_at(ed, frame, &clip, rel as f32, hits, pos)
+        {
+            ed.canvas_drag = Some(CanvasDrag::MoveFlare { clip: clip.id, effect, grab: at - pos, key });
+            return;
         }
         if let Some((mask, point)) = point_at(ed, frame, &clip, rel, pos) {
             ed.selected_mask = Some((clip.id, mask));
@@ -1787,7 +1862,7 @@ fn dragging(ed: &mut Editor, frame: Rect, drag: CanvasDrag, pos: Pos2, shift: bo
             };
             ed.edit_merging(Edit::ReplaceClip { clip: new }, Some(key));
         }
-        CanvasDrag::DrawShape { .. } => {}
+        CanvasDrag::MoveFlare { .. } | CanvasDrag::DrawShape { .. } => {}
     }
 }
 
@@ -1952,6 +2027,20 @@ pub fn overlay(ui: &mut egui::Ui, ed: &mut Editor, frame: Rect, area: Rect, hits
                     p.rect_filled(Rect::from_center_size(s, vec2(r * 2.0, r * 2.0)), CornerRadius::ZERO, if hot { Color32::WHITE } else { Color32::from_rgb(255, 214, 10) });
                 }
             }
+        }
+    }
+    // The light of an Optical Flare: a small ring to drag.
+    if ed.canvas_tool == CanvasTool::Select
+        && let Some((c, rel)) = editable_selected(ed)
+    {
+        for (id, at) in flare_lights(ed, frame, &c, rel as f32, hits) {
+            let held = matches!(&ed.canvas_drag, Some(CanvasDrag::MoveFlare { effect, .. }) if *effect == id);
+            let r = if held || pointer.is_some_and(|q| q.distance(at) <= GRAB + 4.0) { 8.0 } else { 6.5 };
+            // Dark around light: it shows on the bright light and on a dark picture.
+            p.circle_stroke(at, r, Stroke::new(3.5, Color32::from_black_alpha(170)));
+            p.circle_stroke(at, r, Stroke::new(1.5, Color32::WHITE));
+            p.circle_filled(at, 2.5, Color32::from_black_alpha(170));
+            p.circle_filled(at, 1.5, Color32::WHITE);
         }
     }
     if ed.canvas_tool == CanvasTool::Roto {
@@ -2261,6 +2350,62 @@ mod tests {
             dragging(&mut ed, frame, CanvasDrag::Resize { clip: Box::new(old), handle, grab, xf, key: 7 }, to, false);
             assert_eq!(size(&get(&ed)), [s[0] + grow[0], s[1] + grow[1]], "{side:?}");
             assert!(corner(&ed, -side[0], -side[1]).distance(fixed) < 0.2, "{side:?}: the other side moved");
+        }
+    }
+
+    #[test]
+    fn the_light_of_a_flare_is_dragged_on_the_picture() {
+        use halos_effects::flare::{self, p};
+        let ctx = egui::Context::default();
+        let mut ed = editor();
+        // On a turned shape, and on an adjustment layer above it.
+        let mut shape = Clip::new("s", ClipSource::Shape { kind: ShapeKind::Ellipse, style: ShapeStyle::new(ShapeKind::Ellipse, 800.0, 400.0) }, 0, 60);
+        shape.transform.rotation = 30.0.into();
+        shape.transform.pos_x = 100.0.into();
+        let layer = Clip::new("a", ClipSource::Adjustment, 0, 60);
+        let mut v = halos_effects::catalog::effect(flare::ID).unwrap().defaults();
+        (v[p::X], v[p::Y]) = (25.0, 50.0);
+        for (k, mut c) in [shape, layer].into_iter().enumerate() {
+            c.effects.push(halos_agent::tools::new_effect(flare::ID, Some(&v)).unwrap());
+            let (id, track) = (c.id, ed.seq().tracks[k].id);
+            assert!(ed.edit(Edit::AddClip { track, clip: c }));
+            ed.select_only(id);
+            frame(&ctx, &mut ed, vec![]);
+            let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(960.0, 540.0));
+            let light = |ed: &Editor| {
+                let c = ed.seq().find_clip(id).unwrap().1;
+                (c.clone(), flare_lights(ed, area, c, ed.playhead_frame() as f32, &[])[0].1)
+            };
+            let (before, from) = light(&ed);
+            if k == 1 {
+                assert_eq!(from, pos2(240.0, 270.0), "percent across the frame");
+            }
+            // Taken a little beside its middle, it doesn't jump there.
+            let (at, by) = (from + vec2(3.0, 2.0), vec2(90.0, -60.0));
+            let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            frame(&ctx, &mut ed, vec![egui::Event::PointerMoved(at)]);
+            frame(&ctx, &mut ed, vec![button(at, true)]);
+            frame(&ctx, &mut ed, vec![egui::Event::PointerMoved(at + by / 2.0)]);
+            frame(&ctx, &mut ed, vec![egui::Event::PointerMoved(at + by)]);
+            frame(&ctx, &mut ed, vec![button(at + by, false)]);
+            let (after, to) = light(&ed);
+            assert!(to.distance(from + by) < 1.5, "{from:?} -> {to:?}");
+            assert_eq!(after.transform, before.transform, "the clip stays");
+            ed.undo();
+            assert_eq!(light(&ed).0, before, "one undo step");
+            // With a stopwatch on, moving it at another time makes it travel.
+            let mut c = before.clone();
+            c.effects[0].params[p::X].toggle_animation(0);
+            assert!(ed.edit(Edit::ReplaceClip { clip: c }));
+            ed.playhead = 30.0;
+            let from = light(&ed).1;
+            frame(&ctx, &mut ed, vec![egui::Event::PointerMoved(from)]);
+            frame(&ctx, &mut ed, vec![button(from, true)]);
+            frame(&ctx, &mut ed, vec![egui::Event::PointerMoved(from + by)]);
+            frame(&ctx, &mut ed, vec![button(from + by, false)]);
+            let x = light(&ed).0.effects[0].params[p::X].clone();
+            assert!(x.keys.len() == 2 && x.at(0.0) == 25.0 && x.at(30.0) != 25.0, "{x:?}");
+            ed.playhead = 0.0;
         }
     }
 

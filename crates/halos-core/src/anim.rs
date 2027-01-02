@@ -308,6 +308,16 @@ impl Param {
         }
     }
 
+    /// Moves the keyframe at `from`, with its value and curve, to `to`, in the place of one
+    /// that is there. False if there is none at `from`.
+    pub fn move_key(&mut self, from: Frame, to: Frame) -> bool {
+        let Some(i) = self.key_index(from) else { return false };
+        let k = self.keys.remove(i);
+        self.keys.retain(|k| k.at != to);
+        self.keys.insert(self.keys.partition_point(|k| k.at < to), Keyframe { at: to, ..k });
+        true
+    }
+
     pub fn prev_key(&self, at: Frame) -> Option<Frame> {
         self.keys.iter().rev().find(|k| k.at < at).map(|k| k.at)
     }

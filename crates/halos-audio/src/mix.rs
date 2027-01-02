@@ -140,7 +140,7 @@ mod tests {
         if !halos_media::ffmpeg::available() {
             return;
         }
-        let dir = std::env::temp_dir().join(format!("halos-audio-test-{}", std::process::id()));
+        let dir = halos_scratch::dir().join(format!("halos-audio-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let wav = dir.join("tone.wav");
         crate::tone_wav(&wav, 6.0, 0.5);
@@ -172,7 +172,7 @@ mod tests {
         if !halos_media::ffmpeg::available() {
             return;
         }
-        let wav = std::env::temp_dir().join(format!("halos-split-test-{}.wav", std::process::id()));
+        let wav = halos_scratch::dir().join(format!("halos-split-test-{}.wav", std::process::id()));
         crate::tone_wav(&wav, 4.0, 0.5);
         let item = MediaItem::new("tone", wav.to_string_lossy(), MediaKind::Audio, "");
         let mut project = halos_core::Project::new("T");

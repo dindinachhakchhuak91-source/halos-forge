@@ -746,7 +746,7 @@ impl Editor {
 
 pub struct HalosApp {
     pub ed: Editor,
-    dock: DockState<Tab>,
+    pub(crate) dock: DockState<Tab>,
     workspace: Workspace,
     /// Lives here (not in Editor) so opening a project keeps your shortcuts.
     keymap: Keymap,
@@ -1458,7 +1458,7 @@ fn put_back(dock: &mut DockState<Tab>, tab: Tab) {
 }
 
 /// Brings a panel to the front, adding it to its usual group if it was closed.
-fn show_tab(dock: &mut DockState<Tab>, tab: Tab) {
+pub(crate) fn show_tab(dock: &mut DockState<Tab>, tab: Tab) {
     if dock.find_tab(&tab).is_none() {
         let group = TAB_GROUPS.iter().find(|g| g.contains(&tab)).copied().unwrap_or(&[]);
         let tree = dock.main_surface_mut();

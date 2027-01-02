@@ -285,20 +285,21 @@ impl Model {
             // No console window.
             c.creation_flags(0x0800_0000);
         }
-        let mut child = c.spawn().map_err(|e| format!("can't download: {e}"))?;
+        // Ends with Halos.
+        let mut run = halos_encore::Held::new(c.spawn().map_err(|e| format!("can't download: {e}"))?);
         loop {
-            if let Ok(Some(s)) = child.try_wait() {
+            if let Ok(Some(s)) = run.child.try_wait() {
                 if s.success() {
                     break;
                 }
                 let mut t = String::new();
-                let _ = child.stderr.take().map(|mut e| std::io::Read::read_to_string(&mut e, &mut t));
+                let _ = run.child.stderr.take().map(|mut e| std::io::Read::read_to_string(&mut e, &mut t));
                 return Err(format!("{} couldn't be downloaded. {}", self.name, t.trim()));
             }
             let have = std::fs::metadata(&tmp).map_or(0, |m| m.len());
             if let Err(e) = work.at(have as f64 / self.size as f64) {
-                let _ = child.kill();
-                let _ = child.wait();
+                let _ = run.child.kill();
+                let _ = run.child.wait();
                 return Err(e);
             }
             std::thread::sleep(std::time::Duration::from_millis(200));

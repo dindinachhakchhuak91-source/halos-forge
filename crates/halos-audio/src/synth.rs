@@ -160,8 +160,10 @@ pub fn folder() -> PathBuf {
     if let Some(d) = std::env::var_os("HALOS_SOUNDS") {
         return PathBuf::from(d);
     }
-    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    if cfg!(test) { std::env::temp_dir().join("halos-sounds-test") } else { home.join("Music").join("Halos") }
+    #[cfg(test)]
+    return halos_scratch::dir().join("made");
+    #[cfg(not(test))]
+    std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("Music").join("Halos")
 }
 
 /// The file of a sound, made the first time it is asked for.

@@ -27,6 +27,7 @@ mod cast_tests;
 pub mod cast_pose;
 pub mod compressor;
 pub mod export_page;
+pub mod flare;
 pub mod graph;
 pub mod image;
 mod pen;

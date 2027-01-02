@@ -27,3 +27,4 @@ name = "halos-mcp"
 path = "src/bin/halos-mcp.rs"
 
 [dev-dependencies]
+halos-scratch = { path = "../halos-scratch" }

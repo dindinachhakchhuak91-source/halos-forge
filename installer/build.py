@@ -7,7 +7,10 @@ halos.exe for other computers like this, so that it needs no Visual C++ runtime 
 doesn't hold the paths of this one:
 
     RUSTFLAGS="-C target-feature=+crt-static --remap-path-prefix=<home>\\.cargo=cargo"
-    cargo build --release -p halos-app -p halos-agent --target-dir <another folder>
+    cargo build --release -p halos-app -p halos-agent --target-dir <temporary folder>
+
+GitHub does all of this for every push, so it is rarely needed here. Delete that folder
+afterwards: it takes several GB.
 """
 import ctypes, hashlib, io, shutil, struct, subprocess, sys, tempfile, zipfile
 from concurrent.futures import ThreadPoolExecutor

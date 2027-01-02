@@ -35,6 +35,8 @@ for example `python scripts/halos.py get_project` or `python scripts/halos.py sn
 - Media folders are made by the user; there are no fixed bins.
 - The picture-tool strip (Select, Pen, Shape, Text) is called **the Tray**.
 - V1 is the top video track and the top layer.
+- Disk space is short: build only in `target/` (`python scripts/build.py` for a release, also while
+  Halos runs), never in a second build folder, and keep files of tests in `halos_scratch::dir()`.
 - Ask before committing to git. rustfmt isn't installed.
 - Every push with new features gets the next version: `python installer/version.py` (it also
   changes the number on the README's download button), then a tag and a release with it.

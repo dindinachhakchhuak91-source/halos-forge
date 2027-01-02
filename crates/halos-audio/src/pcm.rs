@@ -447,9 +447,9 @@ pub fn folder() -> PathBuf {
     if let Some(d) = std::env::var_os("HALOS_SOUND_CACHE") {
         return PathBuf::from(d);
     }
-    if cfg!(test) {
-        return std::env::temp_dir().join("halos-sound-test");
-    }
+    #[cfg(test)]
+    return halos_scratch::dir().join("cache");
+    #[cfg(not(test))]
     std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("Halos").join("Sound")
 }
 
@@ -837,7 +837,7 @@ mod tests {
 
     #[test]
     fn a_file_is_read_exactly_from_any_moment() {
-        let dir = std::env::temp_dir().join(format!("halos-pcm-{}", std::process::id()));
+        let dir = halos_scratch::dir().join(format!("halos-pcm-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let wav = dir.join("tone.wav");
         crate::tone_wav(&wav, 3.0, 0.5);

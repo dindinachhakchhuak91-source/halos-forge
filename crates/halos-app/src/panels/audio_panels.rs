@@ -207,25 +207,16 @@ fn hear(ui: &mut egui::Ui, page: &mut Page, w: f32) {
 }
 
 /// What hears the words: Windows, or a model that hears better once it is fetched.
-fn ears(ui: &mut egui::Ui, page: &mut Page) {
+fn ears(ui: &mut egui::Ui) {
     note_text(ui, &format!("Heard by {}", speech::best().map_or("Windows", |m| m.part().name())));
     for m in speech::MODELS {
-        let loading = page.engine.jobs.iter().any(|j| j.name == m.part().name());
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(m.part().name()).size(12.5)).on_hover_text(m.about);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if m.there() {
-                    note_text(ui, "Ready");
-                } else if loading {
-                    note_text(ui, "Getting it…");
-                } else if ui.button(RichText::new(format!("Get, {} MB", m.size / 1_000_000)).size(12.0)).on_hover_text("A part of Halos Encore (Whisper), from huggingface.co. It then works without the internet").clicked() {
-                    page.start(m.part().name(), false, move |w| {
-                        m.download(w)?;
-                        Ok(Box::new(move |_| Ok(format!("{} is ready", m.part().name()))))
-                    });
-                }
+        let name = if m.part() == halos_encore::Part::Words { "Download English" } else { "Download 99 Languages" };
+        if crate::encore::offer(ui, m.part(), name) {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(m.part().name()).size(12.5));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| note_text(ui, "Ready"));
             });
-        });
+        }
         note_text(ui, m.about);
     }
 }
@@ -248,7 +239,7 @@ fn text(ui: &mut egui::Ui, page: &mut Page, r: Rect) {
             if empty {
                 hear(ui, page, w);
                 ui.add_space(4.0);
-                ears(ui, page);
+                ears(ui);
                 return;
             }
             ui.add(egui::TextEdit::singleline(&mut page.desk.find).hint_text(format!("{}  Find a word", icon::MAGNIFYING_GLASS)).desired_width(w - 8.0));

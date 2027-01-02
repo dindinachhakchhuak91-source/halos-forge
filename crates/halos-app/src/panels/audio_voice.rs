@@ -102,6 +102,10 @@ pub struct Changer {
 
 /// Somebody else says it: one dropdown, and a button that does it.
 fn changer(ui: &mut egui::Ui, page: &mut Page) {
+    super::heading(ui, "Advance Voice Changer");
+    if !crate::encore::offer(ui, halos_encore::Part::Voice, "Download Advance Voice Changer") {
+        return;
+    }
     let busy = page.engine.jobs.iter().any(|j| j.name == "Change the voice");
     let heard = page.one_to_work_on().and_then(|id| page.doc.sound(id)).and_then(deeds::voice_of);
     // Made: the sound itself says who speaks now.
@@ -109,7 +113,6 @@ fn changer(ui: &mut egui::Ui, page: &mut Page) {
     let sounds: Vec<_> = page.work_on().into_iter().filter(|id| page.doc.find(*id).is_some_and(|(t, k)| !page.doc.tracks[t].locked && !page.doc.tracks[t].sounds[k].locked)).collect();
     let names: Vec<(&str, &str)> = [("As Recorded", "")].into_iter().chain(VOICES.iter().map(|v| (v.name, v.about))).collect();
     let now = page.changer.voice.or(heard).map_or(0, |v| v + 1);
-    super::heading(ui, "Advance Voice Changer");
     let mut set = page.changer.clone();
     let picked = part(ui, &mut page.voice_part, 3, NEW_VOICE, Some(now), &names, |ui| {
         slide(ui, "Pitch", &mut set.pitch, -12.0..=12.0, 0.0, " st");
@@ -127,16 +130,12 @@ fn changer(ui: &mut egui::Ui, page: &mut Page) {
         Some(v) => page.changer.voice = Some(v - 1),
         None => {}
     }
-    let Some(voice) = page.changer.voice.or(heard) else { return };
-    let left = halos_voice::to_download().div_ceil(1_000_000);
-    let text = match (busy, left) {
-        (true, _) => "Changing the Voice…".into(),
-        (_, 0) => "Change the Voice".to_string(),
-        (_, mb) => format!("Get and Change the Voice, {mb} MB"),
-    };
-    let tip = if left > 0 { "Gets this part of Halos Encore once, from huggingface.co and nuget.org. It then works without the internet" } else { "Of the picked sounds, or all on this track. The recording is kept as a take" };
+    let voice = page.changer.voice.or(heard);
+    let text = if busy { "Changing the Voice…" } else { "Change the Voice" };
     let size = vec2(ui.available_width(), 28.0);
-    if ui.add_enabled_ui(!busy, |ui| ui.add_sized(size, egui::Button::new(RichText::new(text).size(12.5)))).inner.on_hover_text(tip).clicked() {
+    let r = ui.add_enabled_ui(!busy && voice.is_some(), |ui| ui.add_sized(size, egui::Button::new(RichText::new(text).size(12.5)))).inner;
+    let r = r.on_hover_text("Of the picked sounds, or all on this track. The recording is kept as a take").on_disabled_hover_text(if busy { "It is being made" } else { "Pick a new voice first" });
+    if let Some(voice) = voice.filter(|_| r.clicked()) {
         if sounds.is_empty() {
             page.said = "There is no sound to change, or it is locked".into();
             return;

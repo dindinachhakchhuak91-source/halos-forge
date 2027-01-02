@@ -295,7 +295,7 @@ fn a_character_goes_into_an_animation_and_the_library() {
     let (d, again) = ops::bake(&s, &p.sequences[i], "Sam", 0, [1.0, 0.0, 0.0]).unwrap();
     assert_eq!((again, d.layers.len()), (layer, 2));
 
-    let dir = std::env::temp_dir().join(format!("halos-characters-{}", std::process::id()));
+    let dir = halos_scratch::dir().join(format!("halos-characters-{}", std::process::id()));
     s.name = "Sam?".into();
     ops::keep(&dir, &s).unwrap();
     assert_eq!(ops::kept(&dir), ["Sam_"]);

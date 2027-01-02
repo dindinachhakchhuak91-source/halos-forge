@@ -643,7 +643,7 @@ mod tests {
 
     #[test]
     fn the_library_keeps_favorites_and_brushes_across_saves() {
-        let path = std::env::temp_dir().join(format!("halos-brushes-{}.ron", std::process::id()));
+        let path = halos_scratch::dir().join(format!("halos-brushes-{}.ron", std::process::id()));
         let mut lib = BrushLibrary::load(&path);
         lib.set_favorite("ink", true);
         let mut b = CustomBrush::from_base("Blot", BrushKind::Ink);
@@ -702,7 +702,7 @@ mod tests {
         lib.put_palette(Palette { name: "Sky".into(), colors: vec![] }).unwrap();
         assert_eq!(lib.add_color(Some("PALETTE 2"), [0, 8, 0]).unwrap(), "Palette 2");
 
-        let path = std::env::temp_dir().join(format!("halos-recent-{}.ron", std::process::id()));
+        let path = halos_scratch::dir().join(format!("halos-recent-{}.ron", std::process::id()));
         let mut open = BrushLibrary::load(&path);
         lib.path = Some(path.clone());
         lib.save().unwrap();

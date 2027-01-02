@@ -735,7 +735,7 @@ mod tests {
         assert!(near(px(20, 20), [16, 18, 26]), "the background isn't lit: {:?}", px(20, 20));
         // With a normal map (a picture of the project): left half faces right, right half
         // left, so the shading turns around although the light stays where it is.
-        let file = std::env::temp_dir().join(format!("halos-normals-{}.png", std::process::id()));
+        let file = halos_scratch::dir().join(format!("halos-normals-{}.png", std::process::id()));
         image::RgbaImage::from_fn(64, 64, |x, _| image::Rgba(if x < 32 { [235, 128, 150, 255] } else { [20, 128, 150, 255] })).save(&file).unwrap();
         let mut m = MediaItem::new("normals.png", file.to_string_lossy(), halos_core::MediaKind::Image, "");
         (m.width, m.height) = (64, 64);
@@ -775,6 +775,58 @@ mod tests {
     }
 
     #[test]
+    fn optical_flares_add_light_over_everything_at_every_quality() {
+        use halos_effects::flare::{self, p};
+        let Some(mut r) = rig() else { return };
+        r.add(0, solid([16, 18, 40, 255], 0));
+        let v = {
+            let mut v = halos_effects::catalog::effect(flare::ID).unwrap().defaults();
+            (v[p::X], v[p::Y]) = (25.0, 50.0);
+            v
+        };
+        // On an adjustment layer: the whole scene, the light where it was put.
+        let id = r.add(1, Clip::new("light", ClipSource::Adjustment, 0, 60));
+        r.change(id, |c| c.effects.push(effect(flare::ID, &v)));
+        let px = r.shot(10, "flare_full");
+        assert!(px(120, 135).iter().all(|c| *c > 245), "white in the middle: {:?}", px(120, 135));
+        assert!(px(140, 135)[0] > px(140, 135)[2], "warm around it: {:?}", px(140, 135));
+        assert!(px(470, 5)[2] < 60, "dark far away: {:?}", px(470, 5));
+        // A quarter of the pixels: the same light.
+        r.ed.quality = 0.25;
+        let small = r.shot(10, "flare_quarter");
+        r.ed.quality = 1.0;
+        let (mut off, mut n) = (0, 0);
+        for y in (4..H - 4).step_by(3) {
+            for x in (4..W - 4).step_by(3) {
+                off += (0..3).map(|c| (px(x, y)[c] - small(x, y)[c]).abs()).sum::<i32>();
+                n += 3;
+            }
+        }
+        assert!((off as f32 / n as f32) < 2.5, "differs by {} of 255", off as f32 / n as f32);
+        // On a small shape the light goes with the shape, and shines past its outline onto
+        // what is below, which it never darkens.
+        r.change(id, |c| c.disabled = true);
+        let style = ShapeStyle { stroke: false, fill_color: [90, 90, 90, 255], ..ShapeStyle::new(ShapeKind::Rectangle, 200.0, 200.0) };
+        let mut c = Clip::new("logo", ClipSource::Shape { kind: ShapeKind::Rectangle, style }, 0, 60);
+        c.transform.pos_x = 480.0.into();
+        let logo = r.add(2, c);
+        let plain = r.shot(10, "flare_logo_off");
+        let mut w = v.clone();
+        (w[p::X], w[p::Y]) = (0.0, 50.0);
+        r.change(logo, |c| c.effects.push(effect(flare::ID, &w)));
+        let px = r.shot(10, "flare_logo");
+        // Its left edge: 480 - 100 sequence pixels right of the middle.
+        let edge = 240 + 380 / 4;
+        assert!(px(edge, 135).iter().all(|c| *c > 245), "{:?}", px(edge, 135));
+        assert!(px(edge - 20, 135)[0] > plain(edge - 20, 135)[0] + 20, "past the outline");
+        for y in (2..H).step_by(7) {
+            for x in (2..W).step_by(7) {
+                assert!((0..3).all(|c| px(x, y)[c] >= plain(x, y)[c] - 1), "darker at {x}, {y}");
+            }
+        }
+    }
+
+    #[test]
     fn a_made_map_begins_where_the_clip_did_and_only_serves_its_quality() {
         use halos_effects::light::{self, p};
         if !halos_media::ffmpeg::available() {
@@ -788,7 +840,7 @@ mod tests {
         // the light at the left, its second one looks away.
         c.source_in = r.ed.seq().rate.seconds_to_frames(1.0);
         let id = r.add(0, c);
-        let file = std::env::temp_dir().join(format!("halos-made-map-{}.mp4", std::process::id()));
+        let file = halos_scratch::dir().join(format!("halos-made-map-{}.mp4", std::process::id()));
         let side = |c: &str| format!("color=c={c}:s=64x64:r={fps}:d=1");
         let made = halos_media::ffmpeg::command("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", &side("0x148096"), "-f", "lavfi", "-i", &side("0xEB8096"), "-filter_complex", "concat=n=2", "-c:v", "libx264", "-crf", "10"]).arg(&file).status();
         assert!(made.is_ok_and(|s| s.success()));

@@ -17,7 +17,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Halos Forge Setup")]
 [assembly: AssemblyProduct("Halos Forge")]
-[assembly: AssemblyVersion("0.1.7.0")]
+[assembly: AssemblyVersion("0.1.8.0")]
 
 static class Lzms
 {
@@ -181,7 +181,7 @@ static class Job
         {
             var un = "\"" + Path.Combine(dir, "uninstall.exe") + "\"";
             k.SetValue("DisplayName", Name);
-            k.SetValue("DisplayVersion", "0.1.7");
+            k.SetValue("DisplayVersion", "0.1.8");
             k.SetValue("DisplayIcon", icon);
             k.SetValue("Publisher", "Halos");
             k.SetValue("InstallLocation", dir);

@@ -52,7 +52,7 @@ mod tests {
 
     #[test]
     fn pictures_come_back_as_they_were_saved() {
-        let dir = std::env::temp_dir().join(format!("halos-save-{}", std::process::id()));
+        let dir = halos_scratch::dir().join(format!("halos-save-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let px = [255, 0, 0, 255, 0, 0, 255, 255, 0, 255, 0, 255, 0, 0, 0, 0];
         for (ext, clear) in [("png", 0), ("webp", 0), ("bmp", 255)] {

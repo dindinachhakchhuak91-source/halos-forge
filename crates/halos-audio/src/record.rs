@@ -295,7 +295,7 @@ mod tests {
         p.listen(x, 0.0, 1.0).unwrap();
         let mut r = Recorder::open(Setup { input: COMPUTER.into(), ..Default::default() }, Some(&p)).unwrap();
         std::thread::sleep(Duration::from_millis(300));
-        let f = std::env::temp_dir().join(format!("halos-loop-{}.wav", std::process::id()));
+        let f = halos_scratch::dir().join(format!("halos-loop-{}.wav", std::process::id()));
         r.start(&f).unwrap();
         std::thread::sleep(Duration::from_millis(700));
         let got = r.stop().unwrap().expect("something came");

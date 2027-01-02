@@ -884,7 +884,7 @@ fn shapes_and_gradients_are_dragged_out() {
 fn a_picture_saves_as_it_looks() {
     let mut k = pixels(4, 2);
     k.click(0.5, 0.5);
-    let dir = std::env::temp_dir().join(format!("halos-image-ui-{}", std::process::id()));
+    let dir = halos_scratch::dir().join(format!("halos-image-ui-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let p = dir.join("a.png");
     super::image::write(&k.ed, &super::image::Save::png(4), &p).unwrap();

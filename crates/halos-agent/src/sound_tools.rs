@@ -2082,7 +2082,7 @@ mod tests {
     fn dir() -> PathBuf {
         static ONCE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
         ONCE.get_or_init(|| {
-            let d = std::env::temp_dir().join(format!("halos-agent-sound-{}", std::process::id()));
+            let d = halos_scratch::dir().join(format!("halos-agent-sound-{}", std::process::id()));
             std::fs::create_dir_all(&d).unwrap();
             // SAFETY: before anything of these tests reads them.
             unsafe {

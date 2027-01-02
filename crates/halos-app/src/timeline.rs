@@ -41,6 +41,19 @@ enum Drag {
     TrimEnd { clip: Id, end: Frame },
     /// Pulling a transition's end: it gets longer or shorter.
     Transition { clip: Id, at_start: bool, key: u64 },
+    /// Moving the keyframes at `from` to `to` (relative to the clip's start): of all its
+    /// values, or of a mask's path. `grab`: how far from it the pointer took it, in frames.
+    Key { clip: Id, mask: Option<Id>, from: Frame, to: Frame, grab: f32 },
+}
+
+impl Drag {
+    /// Where the keyframe `at` of this clip (or its mask) shows while it is dragged.
+    fn key_place(this: Option<Drag>, clip: Id, mask: Option<Id>, at: Frame) -> Frame {
+        match this {
+            Some(Drag::Key { clip: c, mask: m, from, to, .. }) if (c, m, from) == (clip, mask, at) => to,
+            _ => at,
+        }
+    }
 }
 
 /// (anchor clip, start, track) of a Move drag.
@@ -636,6 +649,9 @@ fn snap(ed: &Editor, geo: &Geo, f: Frame, ignore: &[Id]) -> Frame {
     best
 }
 
+/// How near to a keyframe's diamond the pointer takes it, in pixels.
+const KEY_PX: f32 = 7.0;
+
 /// A row under a track showing mask number `index` of each of its clips.
 struct MaskRow {
     ti: usize,
@@ -657,6 +673,16 @@ fn mask_at(ed: &Editor, geo: &Geo, mr: &MaskRow, x: f32) -> Option<(Id, Id)> {
     let track = ed.seq().tracks.get(mr.ti)?;
     let c = track.clips.iter().find(|c| f >= c.start as f32 && f < c.end() as f32)?;
     c.masks.get(mr.index).map(|m| (c.id, m.id))
+}
+
+/// The path keyframe under `pos` on a mask row: (clip, mask, keyframe time on the sequence).
+fn mask_key_at(ed: &Editor, geo: &Geo, mask_rows: &[MaskRow], pos: Pos2) -> Option<(Id, Id, Frame)> {
+    let mr = mask_rows.iter().find(|m| pos.y >= m.rect.top() && pos.y <= m.rect.bottom())?;
+    let (clip, mask) = mask_at(ed, geo, mr, pos.x)?;
+    let (_, c) = ed.seq().find_clip(clip)?;
+    let far = |at: Frame| (geo.x((c.start + at) as f32) - pos.x).abs();
+    let keys = c.masks.iter().find(|m| m.id == mask)?.path.keys.iter().map(|k| k.at);
+    keys.min_by(|a, b| far(*a).total_cmp(&far(*b))).filter(|at| far(*at) <= KEY_PX).map(|at| (clip, mask, c.start + at))
 }
 
 fn mask_headers(p: &egui::Painter, ed: &Editor, mask_rows: &[MaskRow]) {
@@ -695,7 +721,7 @@ fn draw_mask_row(p: &egui::Painter, geo: &Geo, ed: &Editor, mr: &MaskRow, lanes:
         text_clip.text(r.left_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, format!("{}  {}", icon::PEN_NIB, m.name), FontId::proportional(11.0), Color32::from_rgb(255, 236, 170));
         // Path keyframes.
         for k in &m.path.keys {
-            let x = geo.x((c.start + k.at) as f32);
+            let x = geo.x((c.start + Drag::key_place(ed.timeline.drag, c.id, Some(m.id), k.at)) as f32);
             if x >= r.left() && x <= r.right() {
                 let ctr = pos2(x, r.center().y);
                 let d = 4.0;
@@ -952,6 +978,8 @@ fn interact(ui: &mut egui::Ui, ed: &mut Editor, geo: &Geo, rows: &[(usize, Rect)
         } else if matches!(ed.timeline.drag, Some(Drag::Move { .. })) {
             // Shown as a hand (see the cursor mapping at the end of `HalosApp::ui`).
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        } else if matches!(ed.timeline.drag, Some(Drag::Key { .. })) {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
         } else if ed.timeline.tool == Tool::Razor {
             ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
         } else if let (None, Some(t)) = (ed.timeline.drag, transition_at(ed, geo, rows, pos)) {
@@ -959,6 +987,8 @@ fn interact(ui: &mut egui::Ui, ed: &mut Editor, geo: &Geo, rows: &[(usize, Rect)
                 ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
             }
         } else if matches!(ed.timeline.drag, Some(Drag::Transition { .. })) {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+        } else if ed.timeline.drag.is_none() && (key_at(ed, geo, rows, pos).is_some() || mask_key_at(ed, geo, mask_rows, pos).is_some()) {
             ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
         } else if matches!(hit_test(ed, geo, rows, pos), Some(Hit::StartEdge(_) | Hit::EndEdge(_))) || matches!(ed.timeline.drag, Some(Drag::TrimStart { .. } | Drag::TrimEnd { .. })) {
             ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
@@ -979,6 +1009,10 @@ fn interact(ui: &mut egui::Ui, ed: &mut Editor, geo: &Geo, rows: &[(usize, Rect)
                 ed.playhead = at as f64;
             } else if let Some(mr) = mask_rows.iter().find(|m| pos.y >= m.rect.top() && pos.y <= m.rect.bottom()) {
                 // A mask row: pick that clip's mask (as clicking its line on the picture does).
+                // On a keyframe of its path: go to it, too.
+                if let Some((_, _, at)) = mask_key_at(ed, geo, mask_rows, pos).filter(|_| ed.timeline.tool == Tool::Select) {
+                    ed.playhead = at as f64;
+                }
                 match mask_at(ed, geo, mr, pos.x) {
                     Some((clip, mask)) => {
                         ed.select_only(clip);
@@ -1072,6 +1106,21 @@ fn interact(ui: &mut egui::Ui, ed: &mut Editor, geo: &Geo, rows: &[(usize, Rect)
             }
             let key = egui::Id::unique(("pull_transition", ui.input(|i| i.time).to_bits())).value();
             (t.end && !t.locked).then_some(Drag::Transition { clip: t.clip, at_start: t.at_start, key })
+        } else if let Some((clip, mask, at)) =
+            key_at(ed, geo, rows, origin).map(|(c, at)| (c, None, at)).or_else(|| mask_key_at(ed, geo, mask_rows, origin).map(|(c, m, at)| (c, Some(m), at))).filter(|_| ed.timeline.tool == Tool::Select)
+        {
+            // A keyframe: it moves in time, the clip stays.
+            ed.select_only(clip);
+            if let Some(m) = mask {
+                ed.selected_mask = Some((clip, m));
+            }
+            match ed.seq().find_clip(clip) {
+                Some((track, c)) if !track.locked => Some(Drag::Key { clip, mask, from: at - c.start, to: at - c.start, grab: geo.frame(origin.x) - at as f32 }),
+                _ => {
+                    ed.status = "Track is locked".into();
+                    None
+                }
+            }
         } else if ed.timeline.tool == Tool::Select {
             hit_test(ed, geo, rows, origin).and_then(|hit| {
                 let id = match hit {
@@ -1151,6 +1200,14 @@ fn interact(ui: &mut egui::Ui, ed: &mut Editor, geo: &Geo, rows: &[(usize, Rect)
                     }
                     Drag::Transition { clip, at_start, key }
                 }
+                Drag::Key { clip, mask, from, grab, .. } => {
+                    let Some((_, c)) = ed.seq().find_clip(clip) else { return };
+                    // Inside the clip; on the playhead or another clip's edge when it is near.
+                    let at = snap(ed, geo, (geo.frame(pos.x) - grab).round() as Frame, &[clip]).clamp(c.start, c.end() - 1);
+                    let to = at - c.start;
+                    ed.status = format!("Keyframe: {}", ed.seq().rate.timecode(at));
+                    Drag::Key { clip, mask, from, to, grab }
+                }
                 Drag::TrimStart { clip, .. } => {
                     let Some((_, c)) = ed.seq().find_clip(clip) else { return };
                     let min = c.trim_limits(source_len(ed, c)).0;
@@ -1185,6 +1242,16 @@ fn interact(ui: &mut egui::Ui, ed: &mut Editor, geo: &Geo, rows: &[(usize, Rect)
                         let n = moves.len();
                         if ed.edit(Edit::MoveMany { moves }) && n > 1 {
                             ed.status = format!("Moved {n} clips");
+                        }
+                    }
+                }
+                Drag::Key { clip, mask, from, to, .. } => {
+                    if let Some(mut c) = ed.seq().find_clip(clip).filter(|_| to != from).map(|(_, c)| c.clone())
+                        && c.move_keys(mask, from, to)
+                    {
+                        let at = c.start + to;
+                        if ed.edit(Edit::ReplaceClip { clip: c }) {
+                            ed.status = format!("Keyframe moved to {}", ed.seq().rate.timecode(at));
                         }
                     }
                 }
@@ -1515,6 +1582,7 @@ fn draw_clip(p: &egui::Painter, ed: &Editor, c: &Clip, track: &Track, r: Rect, f
         let here = ed.playhead_frame() - c.start;
         let kp = p.with_clip_rect(r.intersect(p.clip_rect()));
         for at in c.key_times() {
+            let at = Drag::key_place(ed.timeline.drag, c.id, None, at);
             let ctr = key_diamond_pos(r, at, r.width() / c.duration.max(1) as f32);
             let d = 4.0;
             let shape = vec![ctr - vec2(0.0, d), ctr + vec2(d, 0.0), ctr + vec2(0.0, d), ctr - vec2(d, 0.0)];
@@ -1547,7 +1615,9 @@ fn key_at(ed: &Editor, geo: &Geo, rows: &[(usize, Rect)], pos: Pos2) -> Option<(
             return None;
         }
         let ppf = r.width() / c.duration.max(1) as f32;
-        c.key_times().into_iter().find(|&at| key_diamond_pos(r, at, ppf).distance(pos) <= 6.0).map(|at| (c.id, c.start + at))
+        // The nearest, where they are close together.
+        let far = |at: Frame| key_diamond_pos(r, at, ppf).distance(pos);
+        c.key_times().into_iter().min_by(|a, b| far(*a).total_cmp(&far(*b))).filter(|at| far(*at) <= KEY_PX).map(|at| (c.id, c.start + at))
     })
 }
 
@@ -1634,7 +1704,7 @@ fn draw_drag_ghost(p: &egui::Painter, geo: &Geo, ed: &Editor, rows: &[(usize, Re
             let Some((t, c)) = ed.seq().find_clip(clip) else { return };
             (vec![(c, t.id, c.start, end)], t.is_free(c.start, end - c.start, Some(clip)))
         }
-        Drag::Playhead | Drag::Marquee { .. } | Drag::Transition { .. } => return,
+        Drag::Playhead | Drag::Marquee { .. } | Drag::Transition { .. } | Drag::Key { .. } => return,
     };
     let color = if ok { theme::ON } else { theme::ACCENT };
     let rate = ed.seq().rate;
@@ -2038,6 +2108,71 @@ mod tests {
             frame(&mut ed, vec![Event::PointerMoved(at(40.0)), button(at(40.0), press)]);
         }
         assert_eq!((ed.selection.clone(), ed.picked_transition()), (vec![id[0]], None));
+    }
+
+    /// Keyframes are dragged along the clip, and along a mask's row; the clip stays.
+    #[test]
+    fn keyframes_are_dragged_in_time() {
+        use egui::{Event, Modifiers, PointerButton};
+        let (mut ed, id) = solids(&[(20, 100)]);
+        (ed.timeline.fit_request, ed.timeline.px_per_frame, ed.timeline.scroll, ed.timeline.snapping) = (false, 4.0, -10.0, false);
+        let mut c = ed.seq().find_clip(id[0]).unwrap().1.clone();
+        for p in [&mut c.transform.pos_x, &mut c.transform.scale] {
+            p.toggle_animation(10);
+            p.set_at(50, 7.0);
+        }
+        c.transform.rotation.toggle_animation(80);
+        let mut m = halos_core::Mask::new("M");
+        m.path.toggle_animation(30);
+        let mask = m.id;
+        c.masks.push(m);
+        ed.edit(Edit::ReplaceClip { clip: c });
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx);
+        let mut time = 0.0;
+        let mut drag = |ed: &mut Editor, a: Pos2, b: Pos2| {
+            let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            let steps = (1..=5).map(|k| vec![Event::PointerMoved(a.lerp(b, k as f32 / 5.0))]);
+            for events in [vec![], vec![Event::PointerMoved(a)], vec![button(a, true)]].into_iter().chain(steps).chain([vec![button(b, false)], vec![]]) {
+                time += 0.05;
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 400.0))), time: Some(time), events, ..Default::default() };
+                ctx.run_ui(input, |ui| super::ui(ui, ed)).textures_delta.clear();
+            }
+        };
+        let clip = |ed: &Editor| ed.seq().find_clip(id[0]).unwrap().1.clone();
+        let times = |p: &halos_core::Param| p.keys.iter().map(|k| k.at).collect::<Vec<_>>();
+        drag(&mut ed, pos2(0.0, 0.0), pos2(0.0, 0.0)); // lays it out
+        // Where the row is: its diamonds are 7 px over the clip's bottom.
+        let top = 84.0 - TRACK_H / 2.0;
+        let y = (0..TRACK_H as i32).map(|k| top + k as f32).find(|y| {
+            let mut at = clip(&ed).transform.pos_x.clone();
+            at.move_key(50, 60);
+            drag(&mut ed, pos2(HEADER_W + 80.5 * 4.0, *y), pos2(HEADER_W + 90.5 * 4.0, *y));
+            let hit = times(&clip(&ed).transform.pos_x) == times(&at);
+            if !hit {
+                ed.undo();
+            }
+            hit
+        });
+        assert!(y.is_some(), "the keyframe can be taken with the mouse");
+        let (y, c) = (y.unwrap() + 4.0, clip(&ed));
+        assert_eq!((c.start, c.duration), (20, 100), "the clip stays");
+        assert_eq!((times(&c.transform.scale), times(&c.transform.rotation)), (vec![10, 60], vec![80]), "all at that time move, others don't");
+        assert_eq!(c.transform.scale.at(60.0), 7.0, "with its value");
+        ed.undo();
+        assert_eq!(times(&clip(&ed).transform.scale), [10, 50], "one undo step");
+        // Past another keyframe, and not out of the clip.
+        drag(&mut ed, pos2(HEADER_W + 40.5 * 4.0, y), pos2(HEADER_W + 200.0 * 4.0, y));
+        assert_eq!(times(&clip(&ed).transform.scale), [50, 99]);
+        ed.undo();
+        // The mask's own row, right under the track.
+        let hit = (3..40).any(|k| {
+            let y = top + TRACK_H + k as f32;
+            drag(&mut ed, pos2(HEADER_W + 60.0 * 4.0, y), pos2(HEADER_W + 75.0 * 4.0, y));
+            clip(&ed).masks[0].path.keys[0].at == 45
+        });
+        assert!(hit && ed.picked_mask() == Some((id[0], mask)));
+        assert_eq!((clip(&ed).start, times(&clip(&ed).transform.scale)), (20, vec![10, 50]));
     }
 
     #[test]

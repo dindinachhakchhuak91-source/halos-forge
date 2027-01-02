@@ -4,6 +4,7 @@
 pub mod apply;
 pub mod catalog;
 pub mod color;
+pub mod flare;
 pub mod image;
 pub mod light;
 pub mod transition;

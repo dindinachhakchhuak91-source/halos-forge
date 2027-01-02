@@ -381,7 +381,7 @@ mod tests {
         d.tracks[1].volume = -12.0;
         d.add_mark(MarkKind::Chapter, 0.0, 0.0, Some("Start; here"));
         d.add_mark(MarkKind::Chapter, 5.0, 0.0, Some("The rest"));
-        let dir = std::env::temp_dir().join(format!("halos-save-test-{}-{}", std::process::id(), Id::new().0));
+        let dir = halos_scratch::dir().join(format!("halos-save-test-{}-{}", std::process::id(), Id::new().0));
         std::fs::create_dir_all(&dir).unwrap();
         (d, f, dir)
     }

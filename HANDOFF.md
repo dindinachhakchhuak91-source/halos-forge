@@ -80,7 +80,7 @@ cargo build -p halos-app
 ```
 
 ```powershell
-cargo build --release -p halos-app -p halos-agent
+python scripts/build.py
 ```
 
 ```powershell
@@ -89,8 +89,12 @@ cargo test --workspace
 
 - Release exes: `target\release\halos.exe` and `target\release\halos-mcp.exe` (they must sit
   side by side; `launch_app` starts the app from there).
-- **Gotcha:** rebuilding while `halos.exe` (or `halos-mcp.exe`) runs fails with "Access
-  denied". Build the MCP server to another dir instead: `--target-dir target/mcp-next`.
+- **One build folder, `target/`, for everybody.** No `--target-dir` and no `CARGO_TARGET_DIR`: each
+  copy takes up to 18 GB. For a release build use `python scripts/build.py`: it also works while
+  `halos.exe` or `halos-mcp.exe` runs (plain `cargo build` then says "Access denied"). If another
+  session is building, cargo waits for it.
+- **Files of tests** go in `halos_scratch::dir()` (crate `halos-scratch`, tests only), never straight
+  in `temp_dir()`: it is removed when the test program ends, or by the next one.
 - Profiles (root `Cargo.toml`): dev = opt-level 1 for our crates, 3 for deps; release =
   thin LTO, codegen-units 1, panic=abort, strip.
 - **Tests (all pass, 2026-12-28):** halos-core 137, halos-app 122, halos-audio 81, halos-agent 48,
@@ -137,7 +141,7 @@ then `open_project`/`new_project` refuse while there are unsaved changes (unless
    (or ask permission to `save_project`). Never batch `launch_app` with this check.
 2. Stop only the `halos.exe` you mean to restart (by its process id).
 3. Delete `%TEMP%\halos-agent.json` (stale bridge file).
-4. Build: `cargo build --release -p halos-app`.
+4. Build: `python scripts/build.py`.
 5. Call `get_project` once (it should now say `"mode":"headless"`), then
    `launch_app {"path":"C:\\path\\to\\halos-forge\\ad\\HalosAd.hls"}`.
 
@@ -166,7 +170,7 @@ From `AGENTS.md`: a feature isn't finished until an AI can use it.
 4. If it changes what an AI should know up front, update `INSTRUCTIONS` in `tools.rs` and
    the table in `AI.md`.
 
-There are **146 tools** today (list in `AI.md`).
+There are **148 tools** today (list in `AI.md`).
 
 ---
 
@@ -200,6 +204,7 @@ crates/
   halos-normals/  Advance Lighting's AI maps (part of Encore)
   halos-roto/     The Rotoscope's engine (part of Encore)
   halos-voice/    The Advance Voice Changer's engine (part of Encore)
+  halos-scratch/  Where tests keep their files; removes them (tests only)
   halos-export/   Export formats/settings/presets, FFmpeg command per format, audio-only export
   halos-agent/    AI tool layer (tools.rs), Session (headless), bridge, halos-mcp binary
   halos-app/      The egui app, binary "halos"
@@ -257,6 +262,8 @@ crates/
   work every 90 s in `%APPDATA%\Halos\autosave`, offered as Recover at the next start.
 - `keymap.rs` rebindable `Action`s (Ctrl+M = Export…, Space play, V/G/Q/T Tray tools...).
 - `timeline.rs`: tracks, clips, drag/trim/cut, linked A/V, drops of media **and effects**.
+  A clip's keyframe diamonds, and those in its mask rows, are dragged in time (`Drag::Key`,
+  `Clip::move_keys`; AI: `move_keyframe`): all values keyed at that time go together.
 - `preview.rs`: real video/image frames for the monitor (one background decoder, sized to
   display, capped textures). `thumbs.rs`: media thumbnails + hover previews.
 - **`export.rs`**: renders each frame offscreen with the same `canvas::paint_frame`,
@@ -706,7 +713,7 @@ them and follows them through the clip. It stays adjustable by hand in every fra
   (more were slower; DirectML gave empty masks). `edge.rs` moves the coarse mask to the true edge
   in the picture; `track.rs` holds the memory (5 pictures); `install.rs` has the pinned files
   (`%LOCALAPPDATA%/Halos/Rotoscope`; the runtime is shared with Advance Lighting). It downloads
-  only when the user says so: the button names the size, the AI tool needs `download:true`.
+  only when the user says so: with the download line (6.19), the AI tool needs `download:true`.
 - It runs as a **program of its own** (`--follow-outline <job>`, answered by `halos` and
   `halos-mcp`), one line per picture, so memory is given back and a crash can't take the editor.
 - **In the app**: `panels/roto.rs` (drawing, circles, bar, progress window, Inspector section).
@@ -727,7 +734,14 @@ high and detailed, speech to text (English, 99 languages). The rules are in `hal
 - **Each is a process of its own** (`talk`, or FFmpeg for speech to text) in a Windows job
   (`Held`): it ends with its work, when it is stopped, and when Halos ends. Then all its memory,
   also the card's, is free.
-- **A new model**: add a `Part`, go through `talk` (or `turn` + `Held`), and add it to
+- **Nobody should think a tool works before its model is there**: until then the tool shows
+  `encore::offer(ui, part, "Download …")` in the place of its controls: the name, the size and a
+  round download button, which turns into progress. The tool's own buttons never download.
+  `encore::left(part)` looks at the disk once a second. The downloads themselves are in
+  `encore_tools::Getting` / `state()`, so every panel, the window and the AI tool `encore` show the
+  same one; `fetch_all` gets one at a time, as models share files. In tests the button does
+  nothing (one of them clicks everywhere) unless `HALOS_GET_HERE` is set.
+- **A new model**: show `offer` in its tool, add a `Part`, go through `talk` (or `turn` + `Held`), and add it to
   `halos-agent/src/encore_tools.rs`, which the window and the AI tool `encore` both use.
 - Not part of it: the small noise remover (`nnnoiseless`), a live effect inside the mixer.
 
@@ -752,6 +766,27 @@ high and detailed, speech to text (English, 99 languages). The rules are in `hal
   within 20 cents. A recording is mirrored at its ends: silence there made quiet parts unclear.
 - **Limits**: one speaker per recording, without music or much noise. The voice of a particular
   person can't be copied, on purpose.
+
+### 6.20 Optical Flare (2027-01-02)
+
+An effect (`optical_flare`, Effects list, Stylize): a light in front of the lens, with glow, rays,
+streak, halo ring and ghosts. Works on any clip and on an adjustment layer.
+
+- **One definition**: `halos-effects/src/flare.rs`: the settings' places (`flare::p`), the looks
+  (`LOOKS`, our own designs), `setup` (the numbers worked out once per picture) and the CPU version
+  (`add`) that the shader is tested against. The shader is operation 61 in `fx.wgsl`, one pass, no
+  picture files.
+- **Looks are not stored**: `look_of` recognises one from the settings, else it is "Custom". A look
+  leaves the place, brightness, rotation and flicker alone.
+- **Sizes** are parts of half the frame's diagonal, so every preview quality shows the same flare.
+  Lines never get thinner than a pixel, they get fainter. X/Y are percent across the clip's box;
+  the ghosts lie on the line through the middle of the frame.
+- **It only adds light** (like Screen) and leaves alpha alone, so it also shines past a clip's
+  outline onto what is below. Flicker comes from the clip's time, so export repeats it exactly.
+- **App**: `panels/flare.rs` (controls; Parts and More are folded), `panels/canvas.rs`
+  (`CanvasDrag::MoveFlare`: drag the ring on the picture with the Select tool).
+- **AI**: `set_flare` (`halos-agent/src/flare_tools.rs`).
+- To look at every look: `flare_pictures` in `app_pictures.rs` (ignored test).
 
 ## 7. Earlier history (before 2026-12-14), short
 

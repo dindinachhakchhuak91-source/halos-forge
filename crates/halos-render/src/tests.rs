@@ -171,7 +171,7 @@ fn blend_modes_and_color_match_the_reference() {
 fn luts_shadows_and_blurred_backgrounds() {
     let Some(mut r) = rig() else { return };
     // A LUT that swaps red and blue.
-    let path = std::env::temp_dir().join(format!("halos-swap-{}.cube", std::process::id()));
+    let path = halos_scratch::dir().join(format!("halos-swap-{}.cube", std::process::id()));
     let mut text = String::from("LUT_3D_SIZE 2\n");
     for i in 0..8 {
         text += &format!("{} {} {}\n", (i >> 2) & 1, (i >> 1) & 1, i & 1);
@@ -241,6 +241,42 @@ fn advance_lighting_matches_the_reference_and_follows_the_light() {
     let (avg, worst) = diff(&got, &want);
     assert!(worst < 0.02, "with a map: avg {avg}, worst {worst}");
     assert!(got.px[36 * W + 56][0] > got.px[36 * W + 72][0] + 0.1);
+}
+
+#[test]
+fn optical_flares_match_the_reference_in_every_look_and_place() {
+    use halos_effects::{flare, light::Layer};
+    let Some(mut r) = rig() else { return };
+    let src = picture();
+    let t = r.upload(&src);
+    let full = cx();
+    let small = LayerBox { center: [70.0, 30.0], half_w: [20.0, 8.0], half_h: [-4.0, 10.0] };
+    for (n, look) in flare::LOOKS.iter().enumerate() {
+        let mut v = catalog::effect(flare::ID).unwrap().defaults();
+        flare::STYLE.iter().zip(look.v).for_each(|(i, x)| v[*i] = x);
+        // At a corner, off the frame, in the very middle; turned, and flickering.
+        for (x, y, turn) in [(20.0, 30.0, 0.0), (-15.0, 110.0, 33.0), (50.0, 50.0, -400.0)] {
+            (v[flare::p::X], v[flare::p::Y], v[flare::p::ROTATION], v[flare::p::FLICKER]) = (x, y, turn, 40.0);
+            for layer in [full.layer, small] {
+                let cx = Ctx { layer, ..full };
+                let mut want = src.clone();
+                flare::add(&mut want, &v, cx.seconds, Layer { center: layer.center, half_w: layer.half_w, half_h: layer.half_h });
+                let step = Step { id: flare::ID.into(), v: v.clone(), text: String::new() };
+                let got = r.run(|fx, e| fx.step(e, t.clone(), &step, &cx));
+                let (avg, worst) = diff(&got, &want);
+                assert!(avg < 0.001 && worst < 0.03, "look {n} at {x}, {y}: avg {avg}, worst {worst}");
+                assert!(diff(&got, &src).0 > 0.0003, "look {n} at {x}, {y} shows");
+                assert!(got.px.iter().zip(&src.px).all(|(g, s)| g[3] == s[3] && (0..3).all(|c| g[c] >= s[c] - 0.01)), "light only adds");
+            }
+        }
+    }
+    // No light: no pass, the picture itself comes back.
+    let off = Step { id: flare::ID.into(), v: vec![50.0, 50.0, 0.0], text: String::new() };
+    r.run(|fx, e| {
+        let out = fx.step(e, t.clone(), &off, &full);
+        assert!(Rc::ptr_eq(&out, &t));
+        out
+    });
 }
 
 #[test]

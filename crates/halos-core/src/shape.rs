@@ -258,6 +258,15 @@ impl AnimPath {
         }
     }
 
+    /// Like [`crate::Param::move_key`].
+    pub fn move_key(&mut self, from: Frame, to: Frame) -> bool {
+        let Some(i) = self.key_index(from) else { return false };
+        let k = self.keys.remove(i);
+        self.keys.retain(|k| k.at != to);
+        self.keys.insert(self.keys.partition_point(|k| k.at < to), PathKey { at: to, ..k });
+        true
+    }
+
     pub fn prev_key(&self, at: Frame) -> Option<Frame> {
         self.keys.iter().rev().find(|k| k.at < at).map(|k| k.at)
     }

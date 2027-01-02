@@ -530,7 +530,7 @@ mod tests {
         if !halos_media::ffmpeg::available() {
             return;
         }
-        let dir = std::env::temp_dir().join(format!("halos-export-test-{}", std::process::id()));
+        let dir = halos_scratch::dir().join(format!("halos-export-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let wav = dir.join("tone.wav");
         halos_audio::tone_wav(&wav, 1.0, 0.3);
@@ -587,7 +587,7 @@ mod tests {
         if !halos_media::ffmpeg::available() {
             return;
         }
-        let dir = std::env::temp_dir().join(format!("halos-export-alpha-{}", std::process::id()));
+        let dir = halos_scratch::dir().join(format!("halos-export-alpha-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = Pictures { width: 32, height: 32, rate: FrameRate::FPS_24, pix_fmt: "rgba".into() };
         // Top half transparent (alpha=0), bottom half opaque red.

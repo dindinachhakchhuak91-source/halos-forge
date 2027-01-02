@@ -317,6 +317,7 @@ pub fn apply(id: &str, img: &mut Image, v: &[f32], cx: &Ctx) {
                 *px = lerp4(edge, *px, mix);
             });
         }
+        crate::flare::ID => crate::flare::add(img, v, cx.seconds as f32, crate::light::Layer::full(w, h)),
         crate::light::ID => crate::light::relight(img, None, v, s, crate::light::Layer::full(w, h)),
         "drop_shadow" => {
             let dist = p(v, 0) * s;

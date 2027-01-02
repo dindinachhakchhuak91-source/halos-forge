@@ -143,7 +143,7 @@ mod tests {
 
     #[test]
     fn unsaved_work_is_found_after_a_crash_only() {
-        let dir = std::env::temp_dir().join(format!("halos-autosave-{}", std::process::id()));
+        let dir = halos_scratch::dir().join(format!("halos-autosave-{}", std::process::id()));
         let mut a = Autosave::in_dir(Some(dir.clone()));
         a.write_now(&Project::new("Lost"), Some(&PathBuf::from("x.hls")));
         let b = Autosave::in_dir(Some(dir.clone()));

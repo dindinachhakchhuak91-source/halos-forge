@@ -18,8 +18,13 @@ fn folder() -> PathBuf {
 }
 
 fn open() -> Result<File, String> {
+    held("turn")
+}
+
+/// A file that one of all the Halos that run can lock.
+pub(crate) fn held(name: &str) -> Result<File, String> {
     let dir = folder();
-    std::fs::create_dir_all(&dir).and_then(|()| OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("turn"))).map_err(|e| format!("{}: {e}", dir.display()))
+    std::fs::create_dir_all(&dir).and_then(|()| OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(name))).map_err(|e| format!("{}: {e}", dir.display()))
 }
 
 /// Who has the turn; beside the held file, which nobody else can read.
@@ -97,7 +102,7 @@ mod tests {
     #[test]
     fn only_one_model_is_awake_and_the_others_wait_for_it() {
         // SAFETY: the only test here that reads it.
-        unsafe { std::env::set_var("HALOS_ENCORE", std::env::temp_dir().join(format!("halos-encore-{}", std::process::id()))) };
+        unsafe { std::env::set_var("HALOS_ENCORE", halos_scratch::dir().join(format!("halos-encore-{}", std::process::id()))) };
         assert_eq!(active(), None);
         let t = turn(Part::Rotoscope, &mut || Ok(())).unwrap();
         assert_eq!(active(), Some(Part::Rotoscope));
@@ -129,6 +134,29 @@ mod tests {
         // A sign left behind by a Halos that was ended means nothing.
         std::fs::write(sign(), "rotoscope").unwrap();
         assert_eq!(active(), None);
+        // Downloads wait for each other too, and don't get again what another one brought.
+        let dir = folder().join("model");
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = crate::get::Download { file: "a.bin", url: "https://127.0.0.1:9/a.bin", range: None, size: 3, sha256: "" };
+        let first = held("get").unwrap();
+        first.try_lock().unwrap();
+        let asked = AtomicUsize::new(0);
+        let get = |stop: bool| {
+            crate::get::fetch_all(&[(dir.clone(), &p)], &|_| {
+                asked.fetch_add(1, Ordering::SeqCst);
+                if stop { Err("Stopped".into()) } else { Ok(()) }
+            })
+        };
+        assert_eq!(get(true), Err("Stopped".into()));
+        std::thread::scope(|s| {
+            let second = s.spawn(|| get(false));
+            while asked.load(Ordering::SeqCst) < 2 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::fs::write(dir.join("a.bin"), "abc").unwrap();
+            drop(first);
+            assert_eq!(second.join().unwrap(), Ok(()));
+        });
         let _ = std::fs::remove_dir_all(folder());
     }
 

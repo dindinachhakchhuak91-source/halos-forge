@@ -926,10 +926,21 @@ mod tests {
     fn ours() -> &'static [PathBuf; 2] {
         static MADE: OnceLock<[PathBuf; 2]> = OnceLock::new();
         MADE.get_or_init(|| {
-            let ok = std::process::Command::new(env!("CARGO")).args(["build", "--offline", "-q", "--example", "test_plugin", "--target-dir"]).arg(std::env::temp_dir().join("halos-test-plugin")).current_dir(env!("CARGO_MANIFEST_DIR")).status().unwrap();
-            assert!(ok.success());
-            let dll = std::env::temp_dir().join("halos-test-plugin/debug/examples").join(if cfg!(windows) { "test_plugin.dll" } else { "libtest_plugin.so" });
-            let dir = std::env::temp_dir().join(format!("halos-plugins-{}", std::process::id()));
+            // `cargo test` makes it along with the tests. Where it didn't (`--lib`), it is
+            // made now, in the same build folder.
+            let built = std::env::current_exe().unwrap().ancestors().nth(2).unwrap().to_path_buf();
+            let dll = built.join("examples").join(if cfg!(windows) { "test_plugin.dll" } else { "libtest_plugin.so" });
+            let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+            let when = |p: &Path| p.metadata().and_then(|m| m.modified()).ok();
+            if when(&dll) < when(&here.join("examples/test_plugin.rs")) {
+                let mut c = std::process::Command::new(env!("CARGO"));
+                c.args(["build", "--offline", "-q", "--example", "test_plugin", "--target-dir"]).arg(built.parent().unwrap()).current_dir(here);
+                if built.ends_with("release") {
+                    c.arg("--release");
+                }
+                assert!(c.status().unwrap().success());
+            }
+            let dir = halos_scratch::dir().join(format!("halos-plugins-{}", std::process::id()));
             std::fs::create_dir_all(dir.join("Two.vst3/Contents/x86_64-win")).unwrap();
             [dir.join("One.clap"), dir.join("Two.vst3/Contents/x86_64-win/Two.vst3")].map(|p| {
                 std::fs::copy(&dll, &p).unwrap();
@@ -967,7 +978,7 @@ mod tests {
 
     #[test]
     fn what_isnt_a_plugin_says_so() {
-        let p = std::env::temp_dir().join(format!("halos-not-{}.vst3", std::process::id()));
+        let p = halos_scratch::dir().join(format!("halos-not-{}.vst3", std::process::id()));
         std::fs::write(&p, b"no").unwrap();
         assert!(read(&p).unwrap_err().contains("can't be opened"));
         let gone = Plugin { path: "C:/nowhere/Nice.clap".into(), id: "x".into(), name: "Nice".into(), controls: Vec::new() };

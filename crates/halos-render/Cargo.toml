@@ -9,6 +9,7 @@ halos-effects = { path = "../halos-effects" }
 wgpu = { version = "30.0.2", default-features = false, features = ["wgsl"] }
 
 [dev-dependencies]
+halos-scratch = { path = "../halos-scratch" }
 pollster = "1"
 
 [target.'cfg(windows)'.dev-dependencies]

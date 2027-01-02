@@ -394,40 +394,28 @@ enum Ask {
     Backward,
 }
 
-/// "Track", or what it takes first.
-fn named(what: &str) -> String {
-    match halos_roto::to_download().div_ceil(1_000_000) {
-        0 => what.into(),
-        mb => format!("Get and {what}, {mb} MB"),
-    }
-}
-
-const GET: &str = "Gets this part of Halos Encore once, from huggingface.co and nuget.org. It then works without the internet";
-
-fn strong(ui: &mut egui::Ui, text: String) -> egui::Response {
+fn strong(ui: &mut egui::Ui, text: &str) -> egui::Response {
     ui.add(egui::Button::new(RichText::new(text).color(theme::ON_INK)).fill(theme::ON))
 }
 
 fn ask_buttons(ui: &mut egui::Ui, followed: bool, still: bool) -> Option<Ask> {
-    let need = !halos_roto::installed();
-    let tip = |r: egui::Response, t: &str| r.on_hover_text(if need { GET } else { t });
     let mut ask = None;
     if still {
-        if tip(strong(ui, named("Fit")), "Fits the outline to the subject").clicked() {
+        if strong(ui, "Fit").on_hover_text("Fits the outline to the subject").clicked() {
             ask = Some(Ask::Fit);
         }
     } else if !followed {
-        if !need && ui.button("Fit").on_hover_text("Fits the outline to the subject in this frame, to check it first").clicked() {
+        if ui.button("Fit").on_hover_text("Fits the outline to the subject in this frame, to check it first").clicked() {
             ask = Some(Ask::Fit);
         }
-        if tip(strong(ui, named("Track")), "Follows the subject through the whole clip").clicked() {
+        if strong(ui, "Track").on_hover_text("Follows the subject through the whole clip").clicked() {
             ask = Some(Ask::All);
         }
     } else {
         if ui.button(icon::CARET_LEFT).on_hover_text("Track backward from this frame").clicked() {
             ask = Some(Ask::Backward);
         }
-        if tip(strong(ui, named("Track from Here")), "Follows the subject again from this frame on, starting with the outline as it is now").clicked() {
+        if strong(ui, "Track from Here").on_hover_text("Follows the subject again from this frame on, starting with the outline as it is now").clicked() {
             ask = Some(Ask::Forward);
         }
     }
@@ -443,6 +431,12 @@ fn bar(ui: &mut egui::Ui, ed: &mut Editor, t: Option<Target>, frame: Rect, area:
         style.show(ui, |ui| {
             ui.horizontal(|ui| {
                 let hint = |ui: &mut egui::Ui, s: &str| ui.add(egui::Label::new(RichText::new(s).size(12.0).color(theme::TEXT)).wrap_mode(egui::TextWrapMode::Extend));
+                // First of all: nobody should draw an outline before knowing.
+                if ed.roto.job.is_none() && crate::encore::left(halos_encore::Part::Rotoscope) > 0 {
+                    ui.set_width(270.0);
+                    crate::encore::offer(ui, halos_encore::Part::Rotoscope, "Download Rotoscope");
+                    return;
+                }
                 let Some(t) = &t else {
                     hint(ui, "Select a clip at the playhead");
                     return;
@@ -607,21 +601,27 @@ pub fn panel(ui: &mut egui::Ui, ed: &mut Editor, clip: Id, mask: Id, locked: boo
     let (mut ask, mut jump, mut own) = (None, None, false);
     ui.label(small(if r.followed() { format!("{circles} circles here · {} frames tracked", r.frames.len()) } else { format!("{circles} circles · not tracked yet") }));
     ui.add_space(2.0);
+    let ready = crate::encore::offer(ui, halos_encore::Part::Rotoscope, "Download Rotoscope");
+    if ready {
+        ui.add_enabled_ui(!locked && here && !ed.roto.busy(), |ui| {
+            row(ui, "Track", |ui| ask = ask_buttons(ui, r.followed(), is_still(ed, &c)));
+            row(ui, "Speed", |ui| {
+                egui::ComboBox::from_id_salt("roto_speed").width(120.0).selected_text(if ed.roto.fast { "Fast" } else { "Every frame" }).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut ed.roto.fast, false, "Every frame");
+                    ui.selectable_value(&mut ed.roto.fast, true, "Fast").on_hover_text("Looks at every second frame: twice as quick, fine for calm movement");
+                });
+            });
+            row(ui, "Detail", |ui| {
+                egui::ComboBox::from_id_salt("roto_detail").width(120.0).selected_text(DETAIL[ed.roto.detail].0).show_ui(ui, |ui| {
+                    for (i, (name, _)) in DETAIL.iter().enumerate() {
+                        ui.selectable_value(&mut ed.roto.detail, i, *name);
+                    }
+                });
+            });
+        });
+    }
+    // Pulling circles by hand needs no model.
     ui.add_enabled_ui(!locked && here && !ed.roto.busy(), |ui| {
-        row(ui, "Track", |ui| ask = ask_buttons(ui, r.followed(), is_still(ed, &c)));
-        row(ui, "Speed", |ui| {
-            egui::ComboBox::from_id_salt("roto_speed").width(120.0).selected_text(if ed.roto.fast { "Fast" } else { "Every frame" }).show_ui(ui, |ui| {
-                ui.selectable_value(&mut ed.roto.fast, false, "Every frame");
-                ui.selectable_value(&mut ed.roto.fast, true, "Fast").on_hover_text("Looks at every second frame: twice as quick, fine for calm movement");
-            });
-        });
-        row(ui, "Detail", |ui| {
-            egui::ComboBox::from_id_salt("roto_detail").width(120.0).selected_text(DETAIL[ed.roto.detail].0).show_ui(ui, |ui| {
-                for (i, (name, _)) in DETAIL.iter().enumerate() {
-                    ui.selectable_value(&mut ed.roto.detail, i, *name);
-                }
-            });
-        });
         row(ui, "Carry on", |ui| {
             ui.add(egui::DragValue::new(&mut ed.roto.reach).speed(0.2).range(0..=300).suffix(" frames")).on_hover_text("How many frames before and after follow when you pull a circle, less and less");
         });

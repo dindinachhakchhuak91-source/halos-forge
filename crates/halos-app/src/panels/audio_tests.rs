@@ -22,7 +22,7 @@ const SIZE: egui::Vec2 = vec2(1400.0, 800.0);
 fn dir() -> PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
-        let d = std::env::temp_dir().join(format!("halos-page-tests-{}", std::process::id()));
+        let d = halos_scratch::dir().join(format!("halos-page-tests-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         // Safety: before any other thread of these tests reads it.
         unsafe { std::env::set_var("HALOS_SOUNDS", d.join("made")) };

@@ -207,7 +207,7 @@ mod tests {
 
     /// A gray wall with an orange ball in front, opened as a file.
     fn photo() -> Session {
-        let dir = std::env::temp_dir().join(format!("halos-photo-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let dir = halos_scratch::dir().join(format!("halos-photo-{}-{:?}", std::process::id(), std::thread::current().id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("ball.png");
         let px: Vec<u8> = (0..300u32 * 200).flat_map(|i| if ((i % 300) as f32 - 150.0).hypot((i / 300) as f32 - 100.0) < 50.0 { [220, 120, 30, 255] } else { [90, 100, 110, 255] }).collect();

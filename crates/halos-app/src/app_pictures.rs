@@ -40,6 +40,8 @@ impl Camera {
         self.time += 0.05;
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(self.time), events, ..Default::default() };
         let mut frame = eframe::Frame::_new_kittest();
+        // Exporting needs it.
+        frame.wgpu_render_state = Some(self.rs.clone());
         let app = &mut self.app;
         let mut out = self.ctx.run_ui(input, |ui| app.ui(ui, &mut frame));
         let (rs, mut gpu) = (&self.rs, self.rs.renderer.write());
@@ -86,6 +88,23 @@ impl Camera {
         if let Some(&(_, last)) = places.last() {
             self.frame(vec![button(last, false)], None);
         }
+    }
+
+    /// Where a text of exactly these words is drawn in the next frame: its middle.
+    fn find_text(&mut self, words: &str) -> Option<Pos2> {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(self.time), ..Default::default() };
+        let mut frame = eframe::Frame::_new_kittest();
+        let app = &mut self.app;
+        let mut out = self.ctx.run_ui(input, |ui| app.ui(ui, &mut frame));
+        let mut gpu = self.rs.renderer.write();
+        for (id, d) in out.textures_delta.set.iter().flat_map(|(id, all)| all.iter().map(move |d| (id, d))) {
+            gpu.update_texture(&self.rs.device, &self.rs.queue, *id, d);
+        }
+        out.textures_delta.clear();
+        out.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == words => Some(t.visual_bounding_rect().center()),
+            _ => None,
+        })
     }
 
     /// Lets thumbnails and animations finish, then takes the picture, `click`ing first.
@@ -364,6 +383,90 @@ fn encore_pictures() {
     c.shot("v3_encore", None);
 }
 
+/// Every tool that uses an AI model, before its download, during it and after it failed.
+/// `HALOS_LIGHTING`, `HALOS_ROTOSCOPE`, `HALOS_VOICE` and `HALOS_MODELS` name empty folders.
+#[test]
+#[ignore = "writes pictures; needs HALOS_TEST_PNG, HALOS_SPEECH_DIR, folders without models and a GPU"]
+fn download_pictures() {
+    use crate::panels::audio_panels::PANELS;
+    use halos_agent::encore_tools::Getting;
+    use halos_encore::Part;
+    use serde_json::json;
+    let mut c = Camera::new();
+    c.app.new_dialog.close();
+    c.app.workspace = Workspace::VideoEdit;
+    let tool = |c: &mut Camera, name: &str, args: serde_json::Value| crate::agent::run_tool(&mut c.app.ed, &c.ctx.clone(), name, &args).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let still = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/Still_Frame.png").canonicalize().unwrap();
+    tool(&mut c, "import_media", json!({ "paths": [still] }));
+    tool(&mut c, "add_media_clip", json!({ "media": "Still_Frame.png", "at": 0 }));
+    let clip = c.app.ed.seq().tracks.iter().flat_map(|t| &t.clips).next().unwrap().id;
+    tool(&mut c, "add_effect", json!({ "clip": clip, "effect": "advance_lighting", "params": [1] }));
+    c.app.ed.select_only(clip);
+    crate::app::show_tab(&mut c.app.dock, crate::app::Tab::ClipEffects);
+    let going = |p: Part, at: f32| {
+        let w = halos_audio::measure::Work::default();
+        w.progress.set(at as _);
+        Getting::begin(p, &w).unwrap()
+    };
+    c.shot("g0_light", None);
+    // Taking a picture presses Esc, which lets go of the clip.
+    c.app.ed.select_only(clip);
+    let g = going(Part::Light, 0.42);
+    c.shot("g1_light_going", None);
+    drop(g);
+    c.app.ed.select_only(clip);
+    c.shot("g2_light_failed", None);
+    c.app.ed.select_only(clip);
+    c.app.ed.set_canvas_tool(crate::app::CanvasTool::Roto);
+    c.shot("g3_roto", None);
+    // An outline drawn without the model: the Inspector offers it too.
+    c.app.ed.select_only(clip);
+    c.app.ed.set_canvas_tool(crate::app::CanvasTool::Roto);
+    crate::app::show_tab(&mut c.app.dock, crate::app::Tab::Inspector);
+    c.frame(vec![], None);
+    let mid = c.app.ed.picture_rect.unwrap().center();
+    let round: Vec<Pos2> = (0..40).map(|i| i as f32 / 40.0 * std::f32::consts::TAU).map(|a| mid + vec2(a.cos(), a.sin()) * 90.0).collect();
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    c.frame(vec![Event::PointerMoved(round[0])], None);
+    c.frame(vec![button(round[0], true)], None);
+    for p in &round {
+        c.frame(vec![Event::PointerMoved(*p)], None);
+    }
+    c.frame(vec![button(round[39], false)], None);
+    c.size.y = 1500.0;
+    c.shot("g3_roto_drawn", None);
+    c.size = SCREEN;
+    let g = going(Part::Rotoscope, 0.7);
+    c.shot("g4_roto_going", None);
+    c.app.workspace = Workspace::AudioEdit;
+    interview(&mut c);
+    c.app.ed.audio_page.voice_part = None;
+    c.shot("g5_voice", None);
+    let v = going(Part::Voice, 0.25);
+    c.shot("g6_voice_going", None);
+    c.app.encore_window = crate::encore::EncoreWindow::for_picture(None);
+    c.shot("g7_encore", None);
+    c.app.encore_window = Default::default();
+    drop((g, v));
+    c.app.ed.project.sound.words.clear();
+    c.app.ed.audio_page.panel = Some(PANELS[1].0);
+    let g = going(Part::WordsBest, 0.1);
+    c.shot("g8_text", None);
+    drop(g);
+    // Clicked for real. Nothing is downloaded: `HALOS_GET_HERE` says that the voice model lies
+    // in its folder as `.part` files, as when all but the last step was done.
+    if std::env::var_os("HALOS_GET_HERE").is_some() {
+        c.app.ed.audio_page.panel = None;
+        c.shot("g9_clicked", Some(pos2(1552.0, 430.0)));
+        for _ in 0..200 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            c.frame(vec![], None);
+        }
+        c.shot("g9_done", None);
+        assert_eq!(crate::encore::left(Part::Voice), 0);
+    }
+}
+
 /// The Audio Edit page: every card, panel and window.
 #[test]
 #[ignore = "writes pictures; needs HALOS_TEST_PNG, HALOS_SPEECH_DIR and a GPU"]
@@ -506,4 +609,64 @@ fn roto_pictures() {
     // Another tool: cut out.
     c.app.ed.set_canvas_tool(crate::app::CanvasTool::Select);
     c.shot("r6_cut_out", None);
+}
+
+/// Every look of the Optical Flare over two videos of yours (HALOS_FLARE_CLIPS: a dark and a
+/// bright one, with a `;` between), then a light that moves, made with the AI tools and
+/// exported as `flare.mp4`; and its controls in the app.
+#[test]
+#[ignore = "writes pictures and a video; needs HALOS_TEST_PNG, HALOS_FLARE_CLIPS, FFmpeg and a GPU"]
+fn flare_pictures() {
+    use serde_json::json;
+    let mut c = Camera::new();
+    c.app.new_dialog.close();
+    c.app.workspace = Workspace::VideoEdit;
+    let tool = |c: &mut Camera, name: &str, args: serde_json::Value| crate::agent::run_tool(&mut c.app.ed, &c.ctx.clone(), name, &args).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let files: Vec<String> = std::env::var("HALOS_FLARE_CLIPS").expect("HALOS_FLARE_CLIPS").split(';').map(str::to_string).collect();
+    tool(&mut c, "import_media", json!({ "paths": files }));
+    let names: Vec<String> = c.app.ed.project.media.iter().map(|m| m.name.clone()).collect();
+    let (each, moving) = (6, 75);
+    let mut at = 0;
+    for name in &names {
+        for l in halos_effects::flare::LOOKS {
+            let id = tool(&mut c, "add_media_clip", json!({ "media": name, "start": at, "duration": each, "with_audio": false }))["id"].clone();
+            tool(&mut c, "set_flare", json!({ "clip": id, "look": l.name, "x": 27, "y": 24 }));
+            at += each;
+        }
+    }
+    let from = at;
+    for name in &names {
+        tool(&mut c, "add_media_clip", json!({ "media": name, "start": at, "duration": moving, "with_audio": false }));
+        at += moving;
+    }
+    let light = tool(&mut c, "add_adjustment_layer", json!({ "start": from, "duration": 2 * moving }))["id"].clone();
+    for (x, y, t) in [(-12, 30, from), (112, 12, at - 1)] {
+        tool(&mut c, "set_flare", json!({ "clip": light, "x": x, "y": y, "at": t, "keyframe": true }));
+    }
+    let path = c.dir.join("flare.mp4");
+    let settings = halos_export::Settings { audio: false, ..Default::default() };
+    c.app.ed.export_request = Some(super::ExportRequest { path, settings, range: Some((0, at)), reply: None });
+    c.frame(vec![], None);
+    let started = std::time::Instant::now();
+    while c.app.ed.export.is_some() {
+        c.frame(vec![], None);
+        assert!(started.elapsed().as_secs() < 240, "{}", c.app.ed.status);
+    }
+    println!("{} ({:.1} s for {at} frames)", c.app.ed.status, started.elapsed().as_secs_f32());
+    // The app: the light's ring on the picture, the controls folded and open.
+    let id = c.app.ed.seq().tracks.iter().flat_map(|t| &t.clips).find(|k| k.contains(3)).unwrap().id;
+    c.app.ed.playhead = 3.0;
+    crate::app::show_tab(&mut c.app.dock, crate::app::Tab::ClipEffects);
+    for (name, q) in [("h0_flare", 1.0), ("h1_flare_quarter", 0.25)] {
+        // Taking a picture presses Esc, which lets go of the clip.
+        c.app.ed.select_only(id);
+        c.app.ed.quality = q;
+        c.shot(name, None);
+    }
+    c.app.ed.quality = 1.0;
+    for (name, click) in [("h2_flare_looks", "Warm Sun"), ("h3_flare_parts", "Parts"), ("h4_flare_more", "More")] {
+        c.app.ed.select_only(id);
+        let pos = c.find_text(click).unwrap_or_else(|| panic!("no {click}"));
+        c.shot(name, Some(pos));
+    }
 }
